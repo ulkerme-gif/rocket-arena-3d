@@ -1,0 +1,13 @@
+{
+  "name": "rocket-arena-room-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Rocket Arena 3D için oda/aktarma sunucusu (Raspberry Pi)",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "ws": "^8.23.1"
+  }
+}
