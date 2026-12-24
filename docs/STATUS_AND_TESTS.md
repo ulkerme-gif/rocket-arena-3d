@@ -1,4 +1,17 @@
-# ROCKET ARENA 3D — STATUS & TEST REPORT (2026-10-12)
+# ROCKET ARENA 3D — STATUS & TEST REPORT (2026-12-24)
+
+## Uçuş, takla, kamera ve grafik (2026-12-24)
+Referans: RocketSim (Rocket League araç fiziğinin ölçülmüş, açık kaynak modeli). Aynı girdiler iki tarafta çalıştırılıp karşılaştırıldı.
+- **Zıplama:** Kalkışta burnu kaldıran 2,8 rad/s'lik itme kaldırıldı (araba kendi kendine ~57° dikiliyordu). Araba artık düz çıkar ve düz iner.
+- **Takla:** Dikey hız sönümü 0,15 sn'den sonra başlıyor (önce takla anında kesiliyordu); dönüş 5,5 rad/s sınırından önce kesilmiyor, takla 360° tamamlanıp tekerlek üstüne iniyor. Takla iptali, takla sonrası kısa kilit, "stall" ve topun üstünde takla yenileme (flip reset) eklendi.
+- **Uçuş:** Havada boost ivmesi 15 → 10,58 m/s² (gerçek değer). Havada asılı kalmak için burun ~38° yukarı olmalı.
+- **Yan yatınca gaz** arabayı tekerlekleri üstüne çevirir (auto roll). Süspansiyon ve sürtünme ölçülmüş değerlere çekildi.
+- **Saha:** 82 × 102,4 × 20,4 m (standart ölçü). Bu yüzden `PROTOCOL_VERSION` 5: iki tablet de sayfayı yenilemeli.
+- **Kamera:** Arabayla birlikte takla atmaz; havada uçuş yönünü izler, ufuk düz kalır. Top kamerası yüksek topta arabanın altına iner. Mesafe büyük arabalara göre 4,0 m. Kayıtlı eski kamera ayarı bir kez sıfırlanır (bot zorluğu, gölge ve top kamerası tercihi korunur).
+- **Dokunmatik:** Tam gazla zıplayınca burun yere dalmaz; çubuk ortaya gelene kadar "sadece gaz" sayılır. İkinci ZIPLA yine çubuk yönüne takla attırır.
+- **Grafik hataları:** Yerden 15 cm yukarıda duran ve tekerlekleri, gölgeyi, takım ışığını örten sis katmanı kaldırıldı; takım ışığı havada arabaya yapışık kalmıyor; kenar yumuşatma (MSAA) ve renk çıkışı (tone mapping + sRGB) düzeltildi; parlama sadece gerçek ışıklarda; boost izi kesik noktalar yerine sürekli; 100 yazısı göstergeden taşmıyor. Misafir ekranında da boost izi ve gol efekti var.
+- **Görünüm:** Gündüz stadyumu, çim dokusu, kapalı tribün, petek cam, top altı yer halkası, süpersonik iz, hızlı top izi, süspansiyon hareketi. 3v3'te çizim çağrısı 132 → 81. Yavaş cihazda çözünürlük kendiliğinden kademeli düşer.
+- Yeni testler: `flight` (takla açısı ve inişi, yükseklikler, iptal, stall, auto roll, flip reset), `camera` (takla sırasında kamera, yüksek topta kadraj), `ipad-input-integration` (havada çubuk).
 
 ## Muz araba (2026-11-06)
 - Kullanıcının muz modeli (Banan.fbx + doku) araba yapıldı: şasi, paketteki tekerlekler, krom tamponlar, farlar/stoplar, egzoz, ön cam, koltuk ve direksiyon. `public/cars/banana.glb` (~0,87 MB), garajda ilk sırada. 2,07 m uzun, 0,78 m geniş, 0,83 m yüksek; çarpışma kutusu modelden ölçüldü.

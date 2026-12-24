@@ -10,7 +10,8 @@ export function interactionGroups(membership, filter) {
 
 export const GROUPS = {
   arena: interactionGroups(GROUP.ARENA, GROUP.CAR | GROUP.BALL),
-  car: interactionGroups(GROUP.CAR, GROUP.ARENA | GROUP.CAR | GROUP.BALL),
+  car: interactionGroups(GROUP.CAR, GROUP.CAR | GROUP.BALL),
+  carArena: interactionGroups(GROUP.CAR, GROUP.ARENA),
   ball: interactionGroups(GROUP.BALL, GROUP.ARENA | GROUP.CAR),
   // Scene queries (wheel rays, probes) that should only see the arena.
   arenaQuery: interactionGroups(GROUP.CAR, GROUP.ARENA),

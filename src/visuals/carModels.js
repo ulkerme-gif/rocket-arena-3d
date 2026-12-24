@@ -61,6 +61,7 @@ export function loadCarModels(base = assetBase()) {
 export function disposeTree(root) {
   root.traverse((o) => {
     if (o.geometry && !o.geometry.userData?.shared) o.geometry.dispose();
+    if (o.isInstancedMesh) o.dispose();
     if (!o.material) return;
     for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
       if (m.userData?.shared) continue;

@@ -2,6 +2,9 @@ import * as THREE from 'three';
 import { CarView } from '../visuals/CarView.js';
 import { BallView } from '../visuals/BallView.js';
 import { BoostPadView } from '../visuals/BoostPadView.js';
+import { Effects } from '../visuals/Effects.js';
+import { TEAM_COLORS } from '../visuals/ArenaView.js';
+import { computeArenaDims } from '../arena/ArenaGeometry.js';
 import { makeStaticCar } from '../visuals/staticCar.js';
 import { CONFIG } from '../config/index.js';
 import { botCar } from '../visuals/cars.js';
@@ -34,7 +37,8 @@ export class RemoteGameView {
       this.cars.set(item.id, car);
       this.views.set(item.id, new CarView(car, this.root, botCar(item.id)));
     }
-    this.ball = new BallView(snapshot.ball.radius, this.root);
+    this.effects = new Effects(this.root);
+    this.ball = new BallView(snapshot.ball.radius, this.root, computeArenaDims(CONFIG.arena));
     this.ballRadius = snapshot.ball.radius;
     this.ballPosition = new THREE.Vector3(snapshot.ball.position.x, snapshot.ball.position.y, snapshot.ball.position.z);
     this.ballQuaternion = new THREE.Quaternion();
@@ -59,6 +63,9 @@ export class RemoteGameView {
       previous.score.orange !== snapshot.score.orange ||
       (previous.phase === 'goal' && snapshot.phase === 'countdown')
     );
+    if (previous) for (const team of ['blue', 'orange']) {
+      if (snapshot.score[team] > previous.score[team]) this.effects.explosion(this.ballPosition, TEAM_COLORS[team]);
+    }
     // Kickoff teleports must not be interpolated across the whole arena.
     if (teleport) this.timeline.clear();
     this.lastSnapshot = snapshot;
@@ -104,7 +111,9 @@ export class RemoteGameView {
         wheel.spin = (wheel.spin + (dt * forwardSpeed) / CONFIG.physics.car.wheels.radius) % (Math.PI * 2);
         wheel.steer = 0;
       }
-      this.views.get(to.id).update(1);
+      const view = this.views.get(to.id);
+      view.update(1, dt);
+      this.effects.car(dt, view, TEAM_COLORS[car.team], this.renderer.camera);
     }
 
     const from = frame.a.ball, to = frame.b.ball;
@@ -123,7 +132,10 @@ export class RemoteGameView {
     }
     this.ballEnabled = !!to.enabled;
     this.ball.update(this.ballPosition, this.ballQuaternion, to.enabled);
+    this.effects.ballStreak(dt, this.ballPosition, this.ballVelocity.length(), this.ballEnabled, this.renderer.camera);
     this.pads.update(this.time);
+    const fov = THREE.MathUtils.degToRad(this.renderer.camera.fov);
+    this.effects.update(dt, this.renderer.pixelHeight / (2 * Math.tan(fov / 2)));
   }
 
   dispose() {

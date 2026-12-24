@@ -1,14 +1,14 @@
 import { Vector3, Quaternion } from 'three';
 import { GROUPS } from './collisionGroups.js';
-import { clamp, lerp, evalCurve, moveTowards } from '../core/math.js';
+import { clamp, lerp, evalCurve } from '../core/math.js';
 
 /**
  * Standard control input consumed by a car (from keyboard, gamepad or a bot).
  *   throttle  -1..1   ground: forward/reverse; also boosts forward in air (tiny)
- *   steer     -1..1   ground steering, +1 = right; also used for side dodges
- *   pitch     -1..1   air pitch, +1 = nose down; also used for front/back dodges
- *   yaw       -1..1   air yaw, +1 = right
- *   roll      -1..1   air roll, +1 = roll right
+ *   steer     -1..1   ground steering, +1 = right
+ *   pitch     -1..1   air pitch, +1 = nose down; also front/back dodge direction
+ *   yaw       -1..1   air yaw, +1 = right; also side dodge direction (yaw + roll)
+ *   roll      -1..1   air roll, +1 = roll right; also side dodge direction
  *   jump, boost, handbrake: booleans (held state)
  */
 export const NEUTRAL_CONTROLS = Object.freeze({
@@ -31,7 +31,9 @@ const TWO_PI = Math.PI * 2;
  *  - lateral grip (with handbrake powerslide) and a yaw-rate steering model
  *  - "sticky" force that lets the car drive on walls
  *  - RL air control (pitch/yaw/roll torques + damping)
- *  - jump (with hold), double jump, directional dodges, flip cancel
+ *  - RL jump (with hold), double jump, directional dodges, flip cancel, stall,
+ *    pitch lock after a flip, flip reset on the ball
+ *  - auto-roll: gas while lying on a side / corner rolls the car back onto its wheels
  *  - boost, speed clamps and roof/side auto-flip recovery
  */
 export class CarController {
@@ -53,12 +55,14 @@ export class CarController {
     this.gravity = Math.abs(physicsWorld.gravity);
     this.mass = this.cfg.mass;
     this.unlimitedBoost = false;
+    this.ball = null; // set by the Simulation; landing with the wheels on it gives the flip back
     this.onEvent = null; // (type, payload) => void, set by the Simulation
 
     const R = physicsWorld.RAPIER;
     const c = this.cfg;
     this.body = physicsWorld.world.createRigidBody(R.RigidBodyDesc.dynamic().setCanSleep(false).setCcdEnabled(true));
-    this.collider = null;
+    this.collider = null;      // ball and other cars
+    this.arenaCollider = null; // floor, walls, goals
     this._buildCollider();
 
     const W = c.wheels;
@@ -103,6 +107,7 @@ export class CarController {
     // Principal inertia of the hitbox (local axes: x=right, y=up, z=back).
     this.inertia = new Vector3((c.mass / 12) * (h * h + l * l), (c.mass / 12) * (w * w + l * l), (c.mass / 12) * (w * w + h * h));
     if (this.collider) this.physics.world.removeCollider(this.collider, false);
+    if (this.arenaCollider) this.physics.world.removeCollider(this.arenaCollider, false);
     const colDesc = R.ColliderDesc.cuboid(hb.halfWidth, hb.halfHeight, hb.halfLength)
       .setMassProperties(c.mass, c.centerOfMass, { x: this.inertia.x, y: this.inertia.y, z: this.inertia.z }, { x: 0, y: 0, z: 0, w: 1 })
       .setFriction(c.friction)
@@ -110,6 +115,15 @@ export class CarController {
       .setRestitutionCombineRule(R.CoefficientCombineRule.Min)
       .setCollisionGroups(GROUPS.car);
     this.collider = this.physics.world.createCollider(colDesc, this.body);
+    // Against the floor and walls the box is a little shorter than the drawn car. These cars are ~1.5x
+    // Rocket League size but jump exactly as high, so a full-length box would hit its tail on every flip.
+    const arenaDesc = R.ColliderDesc.cuboid(hb.halfWidth, hb.halfHeight, hb.halfLength * c.arenaLengthScale)
+      .setMassProperties(0, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 0, w: 1 })
+      .setFriction(c.friction)
+      .setRestitution(c.restitution)
+      .setRestitutionCombineRule(R.CoefficientCombineRule.Min)
+      .setCollisionGroups(GROUPS.carArena);
+    this.arenaCollider = this.physics.world.createCollider(arenaDesc, this.body);
     this.comLocal = new Vector3(c.centerOfMass.x, c.centerOfMass.y, c.centerOfMass.z);
   }
 
@@ -150,6 +164,7 @@ export class CarController {
       groundNormal: new Vector3(0, 1, 0),
       forwardSpeed: 0,
       isSupersonic: false,
+      supersonicTime: 0,
       handbrake: 0,
       isBoosting: false,
       boostActiveTimer: 0,
@@ -165,6 +180,7 @@ export class CarController {
       flipTime: 0,
       flipFwd: 0,
       flipSide: 0,
+      onBall: false,
       onRoofOrSide: false,
       bodySurfaceNormal: new Vector3(0, 1, 0),
       autoFlip: false,
@@ -216,16 +232,22 @@ export class CarController {
     s.handbrake = ctrl.handbrake ? Math.min(1, s.handbrake + S.handbrakeRiseRate * dt) : Math.max(0, s.handbrake - S.handbrakeFallRate * dt);
 
     const boosting = this._updateBoost(dt);
+    if (n === 0) this._checkBallReset();
     this._updateJumpAndDodge(dt, grounded);
 
     if (s.autoFlip) this._applyAutoFlip(dt);
-    else if (n > 0) this._applyGroundDrive(dt, boosting);
-    else this._applyAirControl(dt);
+    else {
+      if (n > 0) this._applyGroundDrive(dt, boosting);
+      // A flip keeps turning while one or two wheels touch; stick control needs all of them off.
+      if (n < 3) this._applyAirTorque(dt, n === 0);
+      if (ctrl.throttle !== 0 && n < 4) this._applyAutoRoll(dt, n);
+    }
 
     if (boosting) {
-      const accel = n > 0 ? this.boostCfg.groundAccel : this.boostCfg.airAccel;
+      const accel = grounded ? this.boostCfg.groundAccel : this.boostCfg.airAccel;
       this._addVelocity(_c.copy(this.forward).multiplyScalar(accel * dt));
-    } else if (n === 0 && ctrl.throttle !== 0) {
+    }
+    if (n < 3 && ctrl.throttle !== 0) {
       this._addVelocity(_c.copy(this.forward).multiplyScalar(this.cfg.drive.airThrottleAccel * ctrl.throttle * dt));
     }
 
@@ -250,7 +272,9 @@ export class CarController {
     this._readBody();
     const s = this.state;
     s.forwardSpeed = this.velocity.dot(this.forward);
-    s.isSupersonic = this.velocity.length() >= c.supersonicSpeed;
+    const v1 = this.velocity.length();
+    s.isSupersonic = v1 >= c.supersonicSpeed || (s.isSupersonic && v1 >= c.supersonicKeepSpeed && s.supersonicTime < c.supersonicKeepTime);
+    s.supersonicTime = v1 >= c.supersonicSpeed ? 0 : s.isSupersonic ? s.supersonicTime + dt : 0;
 
     // Visual wheel spin (rad/s), kept here so views never touch physics.
     const r = c.wheels.radius;
@@ -366,40 +390,49 @@ export class CarController {
     s.prevJump = ctrl.jump;
     s.timeSinceJump += dt;
 
-    if (grounded && !s.isJumping && s.timeSinceJump > J.landingGuard) {
-      s.hasJumped = false;
-      s.hasDoubleJumped = false;
-      s.hasFlipped = false;
-      s.airTimeSinceJump = 0;
-      s.isFlipping = false;
-    }
+    if (grounded) s.isFlipping = false;
+    if (grounded && !s.isJumping && s.timeSinceJump > J.landingGuard) this._resetFlip();
 
     if (s.isJumping) {
       s.jumpTime += dt;
-      if (s.jumpTime < J.minHoldTime || (ctrl.jump && s.jumpTime < J.maxHoldTime)) {
-        this._addVelocity(_c.copy(this.up).multiplyScalar(J.holdAccel * dt));
-      } else {
-        s.isJumping = false;
-      }
-    } else if (s.hasJumped && !grounded) {
-      s.airTimeSinceJump += dt;
+      if (s.jumpTime < J.minHoldTime || (ctrl.jump && s.jumpTime < J.maxHoldTime)) this._holdJump(dt);
+      else s.isJumping = false;
     }
+    if (!s.isJumping && s.hasJumped && !grounded) s.airTimeSinceJump += dt;
+
+    if (pressed) this._pressJump(dt, grounded);
 
     if (s.isFlipping) {
       s.flipTime += dt;
-      if (grounded && s.flipTime > 0.1) s.isFlipping = false;
-      else {
-        // RL: the dodge damps vertical velocity at its start, making flips flat.
-        if (s.flipTime < D.zDampEnd && (this.velocity.y < 0 || s.flipTime < D.zDampStart)) {
-          const f = Math.pow(1 - D.zDampPerTick120, dt * 120);
-          this._addVelocity(_c.set(0, this.velocity.y * (f - 1), 0));
-        }
-        if (s.flipTime >= D.torqueTime) s.isFlipping = false;
+      if (s.flipTime >= D.zDampStart && s.flipTime <= D.torqueTime && (this.velocity.y < 0 || s.flipTime < D.zDampEnd)) {
+        const f = Math.pow(1 - D.zDampPerTick120, dt * 120);
+        this._addVelocity(_c.set(0, this.velocity.y * (f - 1), 0));
       }
-    }
+      if (s.flipTime >= D.torqueTime) s.isFlipping = false;
+    } else if (s.hasFlipped) s.flipTime += dt; // keeps counting for the pitch lock
+  }
 
-    if (!pressed) return;
+  _resetFlip() {
+    const s = this.state;
+    s.hasJumped = false;
+    s.hasDoubleJumped = false;
+    s.hasFlipped = false;
+    s.airTimeSinceJump = 0;
+    s.isFlipping = false;
+    s.flipTime = 0;
+  }
 
+  _holdJump(dt) {
+    const J = this.cfg.jump;
+    const scale = this.state.jumpTime < J.minHoldTime ? J.earlyHoldScale : 1;
+    this._addVelocity(_c.copy(this.up).multiplyScalar(J.holdAccel * scale * dt));
+  }
+
+  _pressJump(dt, grounded) {
+    const s = this.state;
+    const J = this.cfg.jump;
+    const D = this.cfg.dodge;
+    const ctrl = this.controls;
     if (grounded && !s.isJumping) {
       s.isJumping = true;
       s.jumpTime = 0;
@@ -407,7 +440,7 @@ export class CarController {
       s.timeSinceJump = 0;
       s.airTimeSinceJump = 0;
       this._addVelocity(_c.copy(this.up).multiplyScalar(J.impulse));
-      this._addAngularVelocity(_c.copy(this.right).multiplyScalar(J.takeoffPitch));
+      this._holdJump(dt);
       this._emit('jump');
       return;
     }
@@ -417,12 +450,10 @@ export class CarController {
       return;
     }
 
-    if (!grounded && !s.isJumping) {
-      const canAir = !s.hasDoubleJumped && !s.hasFlipped && (!s.hasJumped || s.airTimeSinceJump < J.doubleJumpWindow);
-      if (!canAir) return;
-      const fwdIn = ctrl.pitch, sideIn = ctrl.steer;
-      if (Math.abs(fwdIn) + Math.abs(sideIn) >= D.deadzone) {
-        this._startDodge(fwdIn, sideIn);
+    if (!grounded && !s.isJumping && this.hasFlipAvailable) {
+      const side = clamp(ctrl.yaw + ctrl.roll, -1, 1);
+      if (Math.abs(ctrl.pitch) + Math.abs(ctrl.yaw) + Math.abs(ctrl.roll) >= D.deadzone) {
+        this._startDodge(ctrl.pitch, side);
       } else {
         s.hasDoubleJumped = true;
         this._addVelocity(_c.copy(this.up).multiplyScalar(J.doubleJumpImpulse));
@@ -437,31 +468,48 @@ export class CarController {
     s.hasFlipped = true;
     s.isFlipping = true;
     s.flipTime = 0;
-    const mag = Math.hypot(fwdIn, sideIn);
-    let df = fwdIn / mag, ds = sideIn / mag;
-    if (Math.abs(df) < 0.1) df = 0;
-    if (Math.abs(ds) < 0.1) ds = 0;
-    const m2 = Math.hypot(df, ds) || 1;
-    s.flipFwd = df / m2;
-    s.flipSide = ds / m2;
+    // Yaw and roll in opposite directions cancel out: a "stall" (no push, no spin, just hang time).
+    const stall = Math.abs(sideIn) < 0.1 && Math.abs(fwdIn) < 0.1;
+    const mag = stall ? 1 : Math.hypot(fwdIn, sideIn);
+    s.flipFwd = stall ? 0 : fwdIn / mag;
+    s.flipSide = stall ? 0 : sideIn / mag;
+    const df = Math.abs(s.flipFwd) < 0.1 ? 0 : s.flipFwd;
+    const ds = Math.abs(s.flipSide) < 0.1 ? 0 : s.flipSide;
 
-    // Horizontal frame from the car's yaw.
-    const f2 = _a.set(this.forward.x, 0, this.forward.z);
-    if (f2.lengthSq() < 1e-4) f2.set(this.velocity.x, 0, this.velocity.z);
-    if (f2.lengthSq() < 1e-4) f2.set(-this.up.x, 0, -this.up.z);
-    if (f2.lengthSq() < 1e-6) f2.set(0, 0, -1);
-    f2.normalize();
-    const r2 = _b.crossVectors(f2, WORLD_UP).normalize();
-    const fwdSpeed = this.velocity.dot(f2);
-    const ratio = Math.min(1, Math.abs(fwdSpeed) / this.cfg.maxSpeed);
-    const backwards = Math.abs(fwdSpeed) < 1 ? df < 0 : df >= 0 !== fwdSpeed >= 0;
-    let ix = df * D.impulse;
-    let iy = ds * D.impulse;
-    ix *= ((backwards ? D.backwardMaxSpeedScale : D.forwardMaxSpeedScale) - 1) * ratio + 1;
-    iy *= (D.sideMaxSpeedScale - 1) * ratio + 1;
-    if (backwards) ix *= D.backwardScale;
-    this._addVelocity(_c.copy(f2).multiplyScalar(ix).addScaledVector(r2, iy));
+    if (df !== 0 || ds !== 0) {
+      // Horizontal frame from the car's nose: a dodge always pushes parallel to the ground.
+      const f2 = _a.set(this.forward.x, 0, this.forward.z);
+      if (f2.lengthSq() < 1e-4) f2.set(this.velocity.x, 0, this.velocity.z);
+      if (f2.lengthSq() < 1e-4) f2.set(-this.up.x, 0, -this.up.z);
+      if (f2.lengthSq() < 1e-6) f2.set(0, 0, -1);
+      f2.normalize();
+      const r2 = _b.crossVectors(f2, WORLD_UP).normalize();
+      const fwdSpeed = this.velocity.dot(this.forward);
+      const ratio = Math.min(1, Math.abs(fwdSpeed) / this.cfg.maxSpeed);
+      const backwards = Math.abs(fwdSpeed) < 1 ? df < 0 : df >= 0 !== fwdSpeed >= 0;
+      let ix = df * D.impulse * (((backwards ? D.backwardMaxSpeedScale : D.forwardMaxSpeedScale) - 1) * ratio + 1);
+      const iy = ds * D.impulse * ((D.sideMaxSpeedScale - 1) * ratio + 1);
+      if (backwards) ix *= D.backwardScale;
+      this._addVelocity(_c.copy(f2).multiplyScalar(ix).addScaledVector(r2, iy));
+    }
     this._emit('dodge', { forward: s.flipFwd, side: s.flipSide });
+  }
+
+  /** Four wheels flat on the ball in mid-air give the jump / flip back ("flip reset"). */
+  _checkBallReset() {
+    const s = this.state;
+    const ball = this.ball;
+    s.onBall = false;
+    if (!ball?.enabled) return;
+    const hb = this.cfg.hitbox;
+    const rel = _a.copy(ball.position).sub(this.position);
+    const dist = rel.length();
+    if (dist > ball.radius + hb.halfHeight + 0.3) return;
+    if (rel.dot(this.up) > -0.93 * dist) return; // the ball must be under the wheels
+    s.onBall = true;
+    if (s.isJumping || s.timeSinceJump < 0.3 || !(s.hasJumped || s.hasFlipped || s.hasDoubleJumped)) return;
+    this._resetFlip();
+    this._emit('flipReset');
   }
 
   _applyGroundDrive(dt, boosting) {
@@ -485,7 +533,7 @@ export class CarController {
     const throttle = boosting ? 1 : ctrl.throttle;
     let dv = 0;
     if (throttle !== 0) {
-      if (absVF > D.stopSpeed && Math.sign(throttle) !== Math.sign(vF)) {
+      if (!ctrl.handbrake && absVF > D.stopSpeed && Math.sign(throttle) !== Math.sign(vF)) {
         dv = -Math.sign(vF) * Math.min(D.brakeAccel * Math.abs(throttle) * dt * g, absVF);
       } else {
         dv = throttle * evalCurve(D.throttleAccelCurve, absVF) * dt * g;
@@ -519,7 +567,12 @@ export class CarController {
     for (const w of this.wheels) w.steer = w.front ? steerAngle : 0;
   }
 
-  _applyAirControl(dt) {
+  /**
+   * Flip rotation + stick control in the air (RL model).
+   * During a flip the car only follows the flip; pulling the stick against a front / back flip
+   * cancels its pitch and gives yaw and roll back. After a flip, pitch stays locked briefly.
+   */
+  _applyAirTorque(dt, stickControl) {
     const s = this.state;
     const A = this.cfg.air;
     const D = this.cfg.dodge;
@@ -527,24 +580,45 @@ export class CarController {
     let wR = this.angularVelocity.dot(this.right);
     let wU = this.angularVelocity.dot(this.up);
     let wF = this.angularVelocity.dot(this.forward);
-    const p = ctrl.pitch, y = ctrl.yaw, r = ctrl.roll;
+    const y = ctrl.yaw, r = ctrl.roll;
+    let p = ctrl.pitch;
+    let stick = stickControl;
 
-    if (s.isFlipping && s.flipTime < D.torqueTime) {
-      let tR = -s.flipFwd * D.angularSpeed;
-      const tF = s.flipSide * D.angularSpeed;
-      if (D.cancelEnabled && s.flipFwd !== 0 && Math.sign(p) === -Math.sign(s.flipFwd)) tR *= 1 - Math.abs(p);
-      wR = moveTowards(wR, tR, D.angularAccel * dt);
-      wF = moveTowards(wF, tF, D.angularAccel * dt);
-    } else {
+    if (s.isFlipping && (s.flipFwd !== 0 || s.flipSide !== 0)) {
+      const cancel = s.flipFwd !== 0 && p !== 0 && Math.sign(p) === -Math.sign(s.flipFwd);
+      const pitchScale = cancel ? 1 - Math.abs(p) : 1;
+      wR -= s.flipFwd * D.pitchAccel * pitchScale * dt;
+      wF += s.flipSide * D.rollAccel * dt;
+      stick = stick && cancel;
+    }
+    if (stick) {
+      if (s.isFlipping || (s.hasFlipped && s.flipTime < D.torqueTime + D.pitchLockTime)) p = 0;
       wR += (-A.torque.pitch * p - A.damping.pitch * (1 - Math.abs(p)) * wR) * dt;
+      wU += (-A.torque.yaw * y - A.damping.yaw * (1 - Math.abs(y)) * wU) * dt;
       wF += (A.torque.roll * r - A.damping.roll * wF) * dt;
     }
-    wU += (-A.torque.yaw * y - A.damping.yaw * (1 - Math.abs(y)) * wU) * dt;
 
     const target = _c.copy(this.right).multiplyScalar(wR).addScaledVector(this.up, wU).addScaledVector(this.forward, wF);
-    if (target.length() > this.cfg.maxAngularSpeed) target.setLength(this.cfg.maxAngularSpeed);
+    // Not clamped here on purpose: like in the real game the 5.5 rad/s cap is applied after the tick has
+    // moved the car (postStep), so a flip really turns at ~7.4 rad/s and completes its 360°.
     this._addAngularVelocity(_b.copy(target).sub(this.angularVelocity));
-    for (const w of this.wheels) w.steer = w.front ? ctrl.steer * 0.3 : 0;
+    if (s.numWheelsContact === 0) for (const w of this.wheels) w.steer = w.front ? ctrl.steer * 0.3 : 0;
+  }
+
+  /** RL "auto roll": gas while a corner, side or the roof touches a surface turns the wheels back down. */
+  _applyAutoRoll(dt, wheels) {
+    const N = _a;
+    if (wheels > 0) N.copy(this.state.groundNormal);
+    else if (!this.physics.arenaContactNormal(this.arenaCollider, N)) return;
+    const R = this.cfg.autoRoll;
+    const crossRight = _b.crossVectors(this.forward, N);
+    const crossForward = _c.crossVectors(N, crossRight);
+    const rollFactor = 1 - clamp(this.right.dot(crossRight), 0, 1);
+    const pitchFactor = 1 - clamp(this.forward.dot(crossForward), 0, 1);
+    const roll = (this.right.dot(N) >= 0 ? 1 : -1) * rollFactor * R.torque * dt;
+    const pitch = (this.forward.dot(N) >= 0 ? -1 : 1) * pitchFactor * R.torque * dt;
+    this._addVelocity(_c.copy(N).multiplyScalar(-R.force * dt));
+    this._addAngularVelocity(_b.copy(this.forward).multiplyScalar(roll).addScaledVector(this.right, pitch));
   }
 
   _applySticky(dt) {

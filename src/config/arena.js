@@ -4,9 +4,9 @@
  * The BLUE goal is at +Z, the ORANGE goal at -Z.
  */
 export const ARENA = {
-  width: 70,
-  length: 100,
-  height: 20,
+  width: 82,                 // Rocket League's standard field: 81.92 x 102.4 x 20.4 m
+  length: 102.4,
+  height: 20.4,
   cornerRadius: 13,          // vertical rounded corners (plan view)
   floorFilletRadius: 5,      // curved floor-to-wall transition
   ceilingFilletRadius: 3,    // curved wall-to-ceiling transition

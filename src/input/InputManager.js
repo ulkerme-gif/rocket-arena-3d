@@ -1,6 +1,8 @@
 import { clamp } from '../core/math.js';
 import { TouchControls } from './TouchControls.js';
 
+const AIR_STICK_SLACK = 0.35; // pushing the stick again by this much in the air pitches the nose
+
 /**
  * Keyboard + gamepad + iPad touch buttons -> one standard ControlState plus UI actions.
  * Keyboard bindings use KeyboardEvent.code (physical key positions), so
@@ -15,6 +17,8 @@ export class InputManager {
     this.padPrev = new Map();
     this.gameActive = false;
     this.lastDevice = 'keyboard';
+    this.airborne = false;
+    this.airStick = null; // touch: stick position the car took off with (see _airPitch)
     // On-screen buttons (index.html / online.html #touch-controls). Absent in Node tests without a DOM.
     this.touch = typeof document !== 'undefined' && document.getElementById
       ? new TouchControls(document.getElementById('touch-controls'))
@@ -39,6 +43,39 @@ export class InputManager {
   setGameActive(active) {
     this.gameActive = active;
     this.touch?.setActive(active);
+  }
+
+  /** Tell the input whether the car is flying; call once per frame. */
+  setAirborne(airborne) {
+    if (airborne && !this.airborne) this.airStick = { held: null, flipFrames: 0 };
+    if (!airborne) this.airStick = null;
+    this.airborne = airborne;
+  }
+
+  /**
+   * The touch stick is gas on the ground and pitch in the air. Without this, every jump at full gas
+   * would dive nose-first. The push held at takeoff therefore stays "gas only" until the thumb comes
+   * back to the middle (or pushes again on purpose). A second jump press still reads the full
+   * direction, so stick up + ZIPLA is a front flip.
+   */
+  _airPitch(pitch, jumpPressed) {
+    const air = this.airStick;
+    if (!air) return pitch;
+    if (jumpPressed) air.flipFrames = 8; // long enough for the flip to read the direction
+    if (air.flipFrames > 0) {
+      air.flipFrames--;
+      air.held = pitch;
+      return pitch;
+    }
+    air.held ??= pitch;
+    if (air.held === 0) return pitch; // full stick control for the rest of this flight
+    const dir = Math.sign(air.held), push = pitch * dir;
+    air.held = dir * Math.min(Math.abs(air.held), Math.max(push, 0));
+    if (push <= 0.08 || push - Math.abs(air.held) > AIR_STICK_SLACK) {
+      air.held = 0;
+      return pitch;
+    }
+    return 0;
   }
 
   _keyDown(e) {
@@ -86,9 +123,9 @@ export class InputManager {
     if (stick?.engaged) {
       steer = stick.steer;
       throttle = stick.throttle;
-      pitch = stick.pitch;
+      pitch = this._airPitch(stick.pitch, jumpPressed);
       this.lastDevice = 'touch';
-    }
+    } else if (this.airStick) this.airStick.held = 0;
     const actions = {
       ballCam: this._edge('ballCam'),
       reset: this._edge('reset'),

@@ -52,6 +52,7 @@ export class Simulation {
       const car = new CarController(this.physics, { id: p.id, team: p.team, physicsConfig: carPhysicsConfig(config.physics, p.car) });
       car.model = p.car ?? null;
       car.kind = p.kind ?? 'human';
+      car.ball = this.ball;
       car.onEvent = (type, payload) => this.events.emit(type, payload);
       return car;
     });

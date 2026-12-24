@@ -65,3 +65,51 @@ test('iPad without keyboard: stick drives (gas + steer), buttons boost/jump; key
     if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
   }
 });
+
+test('touch stick in the air: full gas at takeoff does not dive the nose; pulling back, pushing again and flips do', () => {
+  const f = touchOverlay();
+  const previousWindow = globalThis.window;
+  const previousDocument = globalThis.document;
+  globalThis.window = f.win;
+  globalThis.document = {
+    getElementById(id) { return id === 'touch-controls' ? f.root : id === 'touch-toggle' ? f.toggle : null; },
+    addEventListener() {}, removeEventListener() {},
+  };
+  let input;
+  try {
+    input = new InputManager(CONTROLS, { addEventListener() {}, removeEventListener() {} });
+    input.touch.isTouch = true;
+    input.touch.storage = f.storage;
+    input.setGameActive(true);
+    const stick = (x, y) => f.win.listeners.get('pointermove')(f.event(f.zone, 1, 150 + x * STICK_RADIUS, 600 + y * STICK_RADIUS));
+    const poll = (airborne) => { input.setAirborne(airborne); return input.poll().controls; };
+    const tapJump = (id) => f.root.listeners.get('pointerdown')(f.event(f.buttons.jump, id));
+    f.root.listeners.get('pointerdown')(f.event(f.zone, 1, 150, 600));
+
+    stick(0, -1);
+    assert.equal(poll(false).pitch, 1);
+    for (let i = 0; i < 20; i++) {
+      const c = poll(true);
+      assert.equal(c.pitch, 0, 'gas only: the car stays level after takeoff');
+      assert.equal(c.throttle, 1);
+    }
+    tapJump(3); // second jump press with the stick still up = front flip
+    assert.equal(poll(true).pitch, 1, 'the flip reads the full stick direction');
+    for (let i = 0; i < 12; i++) poll(true);
+    assert.equal(poll(true).pitch, 0, 'after the flip the held stick is gas again');
+    stick(0, 1);
+    assert.equal(poll(true).pitch, -1, 'pulling back lifts the nose (and cancels a flip)');
+    stick(0, -0.6);
+    assert.ok(poll(true).pitch > 0.4, 'from now on the stick is full pitch control');
+
+    poll(false);
+    stick(0.9, 0);
+    assert.ok(poll(true).yaw > 0.9, 'steering turns the car in the air as before');
+    stick(0, -1);
+    assert.equal(poll(true).pitch, 1, 'pushing up after a neutral takeoff pitches down');
+  } finally {
+    input?.dispose();
+    globalThis.window = previousWindow;
+    globalThis.document = previousDocument;
+  }
+});

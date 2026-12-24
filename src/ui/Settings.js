@@ -1,4 +1,7 @@
-const STORAGE_KEY = 'rocket-arena-settings-v1';
+const STORAGE_KEY = 'rocket-arena-settings-v2';
+// v1 stored the old, too close camera together with everything else: keep the rest, drop the camera.
+const OLD_KEY = 'rocket-arena-settings-v1';
+const KEEP_FROM_V1 = ['ballCamDefault', 'botDifficulty', 'shadows'];
 
 /** User-adjustable settings, persisted in localStorage and applied to CONFIG live. */
 export class Settings {
@@ -17,7 +20,9 @@ export class Settings {
   _load() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? JSON.parse(raw) : {};
+      if (raw) return JSON.parse(raw);
+      const old = JSON.parse(localStorage.getItem(OLD_KEY) ?? '{}') ?? {};
+      return Object.fromEntries(KEEP_FROM_V1.filter((k) => k in old).map((k) => [k, old[k]]));
     } catch {
       return {};
     }

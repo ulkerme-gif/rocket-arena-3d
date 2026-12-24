@@ -9,6 +9,9 @@ export const TEAM_GLOW = Object.freeze({ blue: 0x2a8cff, orange: 0xff7a1f });
 
 const REST_SUSPENSION = restSuspension(CONFIG.physics);
 const MAX_DROP = 0.05; // m a wheel can visibly hang down / compress beyond rest
+const AIR_DROOP = 0.045; // m the wheels sink out of the arches when the car leaves the ground
+const _acc = new THREE.Vector3();
+const _q = new THREE.Quaternion();
 
 /** Height of a car's body origin above the ground when it stands still. */
 export const restHeightOf = (carId) => shapeRestHeight(carShape(cleanCar(carId)));
@@ -44,21 +47,28 @@ export class CarView {
     this.shell = new THREE.Group();
     this.shell.name = 'shell';
     this.group.add(this.shell);
+    // Suspension feel (visual only): the body squats, leans and settles on its wheels.
+    this.lean = { pitch: 0, roll: 0, y: 0, vPitch: 0, vRoll: 0, vY: 0 };
+    this.droop = 0;
+    this.lastVelocity = null;
     this.wheelViews = [];
 
     this.glowMat = new THREE.MeshBasicMaterial({
-      color: TEAM_GLOW[car.team] ?? TEAM_GLOW.blue, map: glow(), transparent: true, opacity: 0.9,
+      color: TEAM_GLOW[car.team] ?? TEAM_GLOW.blue, map: glow(), transparent: true, opacity: 0.6,
       blending: THREE.AdditiveBlending, depthWrite: false,
     });
     this.glow = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), this.glowMat);
     this.glow.renderOrder = 1;
     this.group.add(this.glow);
 
-    const flameOuter = new THREE.ConeGeometry(0.11, 0.75, 14, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.375);
-    const flameInner = new THREE.ConeGeometry(0.06, 0.45, 12, 1, true).rotateX(Math.PI / 2).translate(0, 0, 0.225);
-    const flameMat = (color, opacity) => new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    const cone = (r, length) => new THREE.ConeGeometry(r, length, 14, 1, true).rotateX(Math.PI / 2).translate(0, 0, length / 2);
+    const flameMat = (color, k, opacity) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k), transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
     this.flame = new THREE.Group();
-    this.flame.add(new THREE.Mesh(flameOuter, flameMat(0xff8a2a, 0.85)), new THREE.Mesh(flameInner, flameMat(0xfff1b0, 0.95)));
+    this.flame.add(
+      new THREE.Mesh(cone(0.15, 0.95), flameMat(0xff7a1c, 1.1, 0.5)),
+      new THREE.Mesh(cone(0.09, 0.6), flameMat(0xffc46a, 1.5, 0.8)),
+      new THREE.Mesh(cone(0.05, 0.3), flameMat(0xfff3d8, 2, 0.9)),
+    );
     this.flame.visible = false;
     this.group.add(this.flame);
 
@@ -86,14 +96,16 @@ export class CarView {
     if (model) this._buildFromModel(model);
     else this._buildPlaceholder(shape);
     const hb = shape.hitbox;
-    this.glow.scale.set(hb.halfWidth * 2 + 0.55, 1, hb.halfLength * 2 + 0.6);
-    this.glow.position.set(0, -yc + 0.015, 0);
+    this.glow.scale.set(hb.halfWidth * 2 + 0.7, 1, hb.halfLength * 2 + 0.7);
+    this.glow.position.set(0, -yc + 0.03, 0);
     this.nozzleLocal.set(0, hb.bottom + (hb.top - hb.bottom) * 0.3 - yc, hb.halfLength + 0.03);
     this.flame.position.copy(this.nozzleLocal).setZ(this.nozzleLocal.z - 0.04);
   }
 
   _buildFromModel(model) {
-    this.shell.add(model.body.clone());
+    this.body = new THREE.Group(); // its own group: the model's node keeps its built-in placement
+    this.body.add(model.body.clone());
+    this.shell.add(this.body);
     this.wheelViews = model.wheels.map((w) => {
       const steer = new THREE.Group();
       steer.position.copy(w.center);
@@ -113,7 +125,9 @@ export class CarView {
     const body = new THREE.Mesh(new THREE.BoxGeometry(hb.halfWidth * 2, hb.top - hb.bottom, hb.halfLength * 2)
       .translate(0, (hb.top + hb.bottom) / 2, 0), paint);
     body.castShadow = true;
-    this.shell.add(body);
+    this.body = new THREE.Group();
+    this.body.add(body);
+    this.shell.add(this.body);
     const r = shape.wheelRadius;
     const tire = new THREE.CylinderGeometry(r, r, 0.12, 16).rotateZ(Math.PI / 2);
     this.wheelViews = [shape.front, shape.front, shape.rear, shape.rear].map((p, i) => {
@@ -126,23 +140,51 @@ export class CarView {
     });
   }
 
-  update(alpha) {
+  /** dt = frame time; 0 (tests, garage) skips the suspension animation. */
+  update(alpha, dt = 0) {
     const car = this.car;
+    const s = car.state;
     car.getRenderTransform(alpha, this.renderPos, this.renderQuat);
     this.group.position.copy(this.renderPos);
     this.group.quaternion.copy(this.renderQuat);
+    this._animateSuspension(dt);
     for (let i = 0; i < this.wheelViews.length; i++) {
       const w = car.wheels[i], v = this.wheelViews[i];
       if (!w) continue;
-      const drop = THREE.MathUtils.clamp(w.suspension - REST_SUSPENSION, -MAX_DROP, MAX_DROP);
+      const drop = THREE.MathUtils.clamp(w.suspension - REST_SUSPENSION, -MAX_DROP, MAX_DROP) + this.droop;
       v.steer.position.set(v.base.x, v.base.y - drop, v.base.z);
       v.steer.rotation.y = -w.steer;
       v.spin.rotation.x = -w.spin;
     }
-    const s = car.state;
     this.flame.visible = s.isBoosting;
-    if (s.isBoosting) this.flame.scale.set(1, 1, (s.isSupersonic ? 1.45 : 1) * (0.8 + Math.random() * 0.4));
-    this.glowMat.opacity = s.onGround ? 0.9 : 0.55;
+    if (s.isBoosting) this.flame.scale.set(1, 1, (s.isSupersonic ? 1.35 : 1) * (0.85 + Math.random() * 0.3));
+    // The team light belongs to the ground under the car: it goes out as soon as the car takes off.
+    const target = s.onGround ? 0.6 : 0;
+    this.glowMat.opacity += (target - this.glowMat.opacity) * (dt > 0 ? 1 - Math.exp(-14 * dt) : 1);
+    this.glow.visible = this.glowMat.opacity > 0.01;
+  }
+
+  _animateSuspension(dt) {
+    const car = this.car, L = this.lean;
+    if (dt <= 0 || !this.body) return;
+    this.droop += ((car.state.onGround ? 0 : AIR_DROOP) - this.droop) * (1 - Math.exp(-16 * dt));
+    if (!this.lastVelocity) { this.lastVelocity = car.velocity.clone(); return; }
+    _acc.copy(car.velocity).sub(this.lastVelocity).divideScalar(dt).applyQuaternion(_q.copy(this.renderQuat).invert());
+    this.lastVelocity.copy(car.velocity);
+    if (_acc.lengthSq() > 250000) _acc.set(0, 0, 0); // respawn, not a movement
+    const lim = THREE.MathUtils.clamp;
+    const grounded = car.state.onGround;
+    // Targets in the car's frame: x right, y up, -z forward.
+    const pitch = grounded ? lim(-_acc.z * 0.0016, -0.035, 0.035) : 0;
+    const roll = grounded ? lim(_acc.x * 0.0011, -0.045, 0.045) : 0;
+    const y = lim(-_acc.y * 0.0007, -0.035, 0.02);
+    const h = Math.min(dt, 1 / 30), k = 260, c = 20;
+    for (const [name, v, target] of [['pitch', 'vPitch', pitch], ['roll', 'vRoll', roll], ['y', 'vY', y]]) {
+      L[v] += (k * (target - L[name]) - c * L[v]) * h;
+      L[name] += L[v] * h;
+    }
+    this.body.rotation.set(L.pitch, 0, L.roll);
+    this.body.position.y = lim(L.y, -0.03, 0.03);
   }
 
   nozzleWorld(out) {

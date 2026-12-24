@@ -18,6 +18,7 @@ import { makeStaticCar } from './visuals/staticCar.js';
 import { botCar, loadCar, saveCar } from './visuals/cars.js';
 import { disposeTree } from './visuals/carModels.js';
 import { Garage } from './ui/Garage.js';
+import { setBoostGauge } from './ui/boostGauge.js';
 
 const el = (id) => document.getElementById(id);
 const show = (id, visible) => el(id).classList.toggle('hidden', !visible);
@@ -287,6 +288,7 @@ export class App {
   }
 
   _render(alpha, dt) {
+    this.input.setAirborne(!!this.sim && !this.sim.carById.get('player')?.state.onGround);
     const input = this.input.poll();
     if (this.sim) {
       if (input.actions.pause && !this.matchEnded && !this._settingsOpen()) {
@@ -398,7 +400,7 @@ export class App {
     const me = s.cars.find((c) => c.id === 'player');
     const boost = Math.round(me?.boost ?? 0);
     el('boost-number').textContent = boost;
-    el('boost-fill').style.width = `${boost}%`;
+    setBoostGauge(el('boost-widget'), boost);
     el('camera-label').innerHTML = `BALL CAM <strong>${this.camera.ballCam ? 'ON' : 'OFF'}</strong>`;
     if (!this.paused && !this.matchEnded && s.phase === PHASE.COUNTDOWN) {
       el('center-message').textContent = String(Math.max(1, Math.ceil(this.sim.rules.countdown)));

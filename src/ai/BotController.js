@@ -281,7 +281,7 @@ export class BotController {
         else if (t < 0.18) {
           ctrl.jump = true;
           ctrl.pitch = m.fwd;
-          ctrl.steer = m.side;
+          ctrl.yaw = m.side;
         } else if (t < 0.75) ctrl.pitch = m.fwd;
         else this._airRecovery(ctx, ctrl);
         if (t > 0.3 && ctx.me.numWheelsContact >= 3) return false;

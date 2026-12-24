@@ -54,6 +54,30 @@ export class PhysicsWorld {
     return out;
   }
 
+  /** Colliders of the static arena, registered by ArenaPhysics. */
+  setArenaColliders(colliders) {
+    this.arenaColliders = colliders;
+  }
+
+  /** Average normal (pointing into the arena) where `collider` touches the arena, or false. */
+  arenaContactNormal(collider, out) {
+    out.set(0, 0, 0);
+    for (const wall of this.arenaColliders ?? []) {
+      this.world.contactPair(wall, collider, (manifold, flipped) => {
+        let touching = false;
+        for (let i = 0; i < manifold.numContacts(); i++) if (manifold.contactDist(i) <= 0.02) { touching = true; break; }
+        if (!touching) return;
+        const n = manifold.normal(); // from collider 1 to collider 2
+        const k = flipped ? -1 : 1;
+        out.x += n.x * k; out.y += n.y * k; out.z += n.z * k;
+      });
+    }
+    const len = out.length();
+    if (len < 1e-3) return false;
+    out.multiplyScalar(1 / len);
+    return true;
+  }
+
   dispose() {
     this.world.free();
   }

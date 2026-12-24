@@ -46,5 +46,6 @@ export class ArenaPhysics {
     if (!mesh) throw new Error('ArenaPhysics: could not create the arena trimesh');
     this.colliders.push(mesh);
     this.meshCollider = mesh;
+    physicsWorld.setArenaColliders(this.colliders);
   }
 }

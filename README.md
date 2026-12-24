@@ -27,10 +27,11 @@ GitHub Pages'te yayınlanır. **Hiçbir sunucu gerekmez**: Raspberry Pi, Render 
 
 | Kontrol | Nasıl |
 | --- | --- |
-| Sür | Sol başparmağı ekranın sol altına koy; çubuk oraya gelir. **Yukarı = gaz, aşağı = geri, sağa/sola = dön.** Havada yukarı/aşağı burnu eğer. |
-| ZIPLA | Sağdaki mavi düğme. Havada tekrar bas: takla (yön çubuktan). |
+| Sür | Sol başparmağı ekranın sol altına koy; çubuk oraya gelir. **Yukarı = gaz, aşağı = geri, sağa/sola = dön.** Havada aşağı çek = burun yukarı. Kalkışta yukarıda tuttuğun çubuk burnu eğmez; ortaya getirip tekrar itince eğer. |
+| ZIPLA | Sağdaki mavi düğme; basılı tutunca daha yüksek. Havada tekrar bas: takla (yön çubuktan). Çubuk ortadaysa çift zıplama. |
+| Uçmak | ZIPLA, çubuğu aşağı çekip burnu kaldır, BOOST'a bas. Burun ~40°'den yukarıdaysa yükselirsin. |
 | BOOST | Sağ alttaki turuncu düğme. Parmağını kaldırmadan ZIPLA'ya kaydırabilirsin. |
-| DRIFT | Yerde drift; havada çubukla birlikte döndürme (air roll). |
+| DRIFT | Yerde drift; havada çubukla birlikte kendi ekseninde döndürme (air roll). Yan yattıysan gaza bas, araba doğrulur. |
 | KAMERA | Top kamerası aç/kapat. |
 | ARABA ↺ / TOP ↺ | Sadece serbest antrenmanda (sol üst). |
 

@@ -23,7 +23,11 @@ export class CameraRig {
     this.lookDir = new Vector3(0, -0.3, -1).normalize();
     this.up = new Vector3(0, 1, 0);
     this.heading = new Vector3(0, 0, -1);
-    this.ballDir = new Vector3(0, 0, -1);
+    this.dir = new Vector3(0, 0, -1);     // flat view direction, shared by both cameras
+    this.elevation = 0;                    // rad, view line above (+) / below (-) the horizon
+    this.anchor = new Vector3();
+    this.stretch = 1;
+    this.lastMode = 'car';
     this.fov = cameraConfig.fov;
     this.initialized = false;
     this.orbit = 0.4;
@@ -49,76 +53,88 @@ export class CameraRig {
     return v.normalize();
   }
 
+  /** Turns the unit vector `dir` (perpendicular to U) towards `target` around U by the fraction k. */
+  _turn(dir, target, U, k) {
+    const angle = Math.atan2(_d.crossVectors(dir, target).dot(U), dir.dot(target));
+    dir.applyAxisAngle(U, angle * k);
+  }
+
   /**
+   * Rocket League style chase camera.
+   *  - Car cam: behind the car while driving. In the air it follows the direction of flight, never
+   *    the spinning car, so flips and air rolls turn the car on screen and not the whole world.
+   *  - Ball cam: on the line ball -> car. When the ball is high the camera drops below the car and
+   *    looks up; when it is lower the camera looks down on both.
+   *  - The horizon stays level in the air and tilts only while driving on walls.
    * @param {number} dt frame time
    * @param {{carPos, carQuat, carVel, grounded:boolean, ballPos, ballVisible:boolean, arenaHeight:number}} t
    */
   update(dt, t) {
     const cfg = this.cfg;
+    const first = !this.initialized;
+    const k = (rate) => (first ? 1 : smoothFactor(rate, dt));
     const fwd = _a.set(0, 0, -1).applyQuaternion(t.carQuat);
     const carUp = _b.set(0, 1, 0).applyQuaternion(t.carQuat);
-    const desiredUp = t.grounded ? carUp : WORLD_UP; // roll onto walls only while driving on them
-    if (!this.initialized) this.up.copy(desiredUp);
-    else this.up.lerp(desiredUp, smoothFactor(cfg.upSmoothing, dt)).normalize();
-    const U = this.up;
+    this.up.lerp(t.grounded ? carUp : WORLD_UP, k(cfg.upSmoothing));
+    if (this.up.lengthSq() < 1e-4) this.up.copy(WORLD_UP);
+    const U = this.up.normalize();
+    const speed = t.carVel.length();
 
-    const h = _c.copy(fwd).addScaledVector(U, -fwd.dot(U));
-    if (h.lengthSq() < 0.04) h.copy(t.carVel).addScaledVector(U, -t.carVel.dot(U));
-    if (h.lengthSq() > 1e-4) {
-      h.normalize();
-      if (!this.initialized) this.heading.copy(h);
-      else this.heading.lerp(h, smoothFactor(cfg.swivelSmoothing, dt));
-    }
+    // Where car cam points: the nose on the ground, the direction of flight in the air.
+    const want = _c.copy(t.grounded || first ? fwd : t.carVel);
+    want.addScaledVector(U, -want.dot(U));
+    const usable = t.grounded || first ? want.lengthSq() > 0.02 : want.lengthSq() > 9;
     this._flatten(this.heading, U);
+    if (usable) {
+      want.normalize();
+      // Flying backwards (back flip, half flip): hold the view until the car is on its wheels again.
+      if (first) this.heading.copy(want);
+      else if (t.grounded) this._turn(this.heading, want, U, k(cfg.swivelSmoothing));
+      else if (want.dot(this.heading) > 0.2) this._turn(this.heading, want, U, k(cfg.airSwivelSmoothing));
+    }
 
     const useBall = this.ballCam && t.ballVisible;
+    this._flatten(this.dir, U);
+    let elevation = t.grounded ? 0 : clamp(Math.atan2(t.carVel.dot(U), Math.max(8, speed)) * 0.35, -0.3, 0.3);
     if (useBall) {
       const toBall = _c.copy(t.ballPos).sub(t.carPos);
+      const up = toBall.dot(U) - cfg.height * 0.5;
       toBall.addScaledVector(U, -toBall.dot(U));
-      if (toBall.lengthSq() > 2.25) {
-        toBall.normalize();
-        if (!this.initialized) this.ballDir.copy(toBall);
-        else this.ballDir.lerp(toBall, smoothFactor(cfg.ballCamSmoothing, dt));
-      }
-      this._flatten(this.ballDir, U);
+      const flat = toBall.length();
+      elevation = clamp(Math.atan2(up, Math.max(flat, 0.5)) * cfg.ballCamPitch, -cfg.ballCamMaxDown, cfg.ballCamMaxElevation);
+      // Right under / over the ball its direction is meaningless: keep the current one.
+      const trust = clamp((flat - 0.8) / 2.2, 0, 1);
+      if (flat > 1e-3) this._turn(this.dir, toBall.divideScalar(flat), U, first ? 1 : trust * k(cfg.ballCamSmoothing));
     } else {
-      this.ballDir.copy(this.heading);
+      this._turn(this.dir, this.heading, U, k(this.lastMode === 'ball' ? cfg.transitionRate : 40));
+      if (this.dir.dot(this.heading) > 0.999) this.lastMode = 'car';
     }
-    const camDir = useBall ? this.ballDir : this.heading;
+    if (useBall) this.lastMode = 'ball';
+    this.elevation += (elevation - this.elevation) * k(useBall ? cfg.ballCamSmoothing : cfg.airSwivelSmoothing);
 
-    const desiredPos = _a.copy(t.carPos).addScaledVector(camDir, -cfg.distance).addScaledVector(U, cfg.height);
-    const look = _b;
-    if (useBall) {
-      look.copy(t.ballPos).sub(desiredPos).normalize();
-      const carDir = _d.copy(t.carPos).sub(desiredPos).normalize();
-      const carElev = Math.asin(clamp(carDir.dot(U), -1, 1));
-      const halfV = MathUtils.degToRad(this.camera.fov) / 2;
-      const maxElev = Math.min(cfg.ballCamMaxElevation, carElev + halfV * 0.82);
-      const minElev = carElev - halfV * 0.4;
-      const elev = Math.asin(clamp(look.dot(U), -1, 1));
-      const ce = clamp(elev, minElev, maxElev);
-      if (Math.abs(ce - elev) > 1e-4) {
-        _c.copy(look).addScaledVector(U, -look.dot(U));
-        if (_c.lengthSq() < 1e-6) _c.copy(camDir);
-        _c.normalize();
-        look.copy(_c).multiplyScalar(Math.cos(ce)).addScaledVector(U, Math.sin(ce));
-      }
-    } else {
-      const ang = MathUtils.degToRad(cfg.angle);
-      look.copy(camDir).multiplyScalar(Math.cos(ang)).addScaledVector(U, Math.sin(ang));
-    }
+    // The anchor follows the car exactly along the field and a little late in height, so a jump is
+    // visible as the car leaving the ground instead of the whole stadium sinking.
+    if (first) this.anchor.copy(t.carPos);
+    const lag = clamp(U.y, 0, 1);
+    const y = this.anchor.y + (t.carPos.y - this.anchor.y) * k(cfg.heightRate + (1 - lag) * 30);
+    this.anchor.set(t.carPos.x, clamp(y, t.carPos.y - cfg.maxHeightLag, t.carPos.y + cfg.maxHeightLag), t.carPos.z);
 
-    const posRate = 8 + 32 * clamp(cfg.stiffness, 0, 1);
-    if (!this.initialized) {
-      this.pos.copy(desiredPos);
-      this.lookDir.copy(look);
-      this.initialized = true;
-    } else {
-      this.pos.lerp(desiredPos, smoothFactor(posRate, dt));
-      this.lookDir.lerp(look, smoothFactor(cfg.transitionRate, dt)).normalize();
-    }
-    if (t.arenaHeight) this.pos.y = clamp(this.pos.y, 0.3, t.arenaHeight - 0.3);
-    this._apply(U, cfg.fov + cfg.speedFovBoost * clamp(t.carVel.length() / 23, 0, 1), dt);
+    // Lower stiffness = the camera falls further back at speed.
+    const stretch = 1 + (1 - clamp(cfg.stiffness, 0, 1)) * 0.45 * clamp(speed / 23, 0, 1);
+    this.stretch += (stretch - this.stretch) * k(5);
+    const back = cfg.distance * this.stretch;
+    const ce = Math.cos(this.elevation), se = Math.sin(this.elevation);
+    this.pos.copy(this.anchor).addScaledVector(this.dir, -back * ce).addScaledVector(U, cfg.height - back * se);
+    if (t.arenaHeight) this.pos.y = clamp(this.pos.y, 0.35, t.arenaHeight - 0.35);
+
+    // Look along the same line, but never lose the car at the bottom (or top) of the picture.
+    const toCar = _c.copy(t.carPos).sub(this.pos).normalize();
+    const carElevation = Math.asin(clamp(toCar.dot(U), -1, 1));
+    const halfV = MathUtils.degToRad(this.fov) / 2;
+    const look = clamp(this.elevation + MathUtils.degToRad(cfg.angle), carElevation - halfV * 0.55, carElevation + halfV * 0.78);
+    this.lookDir.copy(this.dir).multiplyScalar(Math.cos(look)).addScaledVector(U, Math.sin(look));
+    this.initialized = true;
+    this._apply(U, cfg.fov + cfg.speedFovBoost * clamp(speed / 23, 0, 1), dt);
   }
 
   _apply(U, fov, dt) {

@@ -23,10 +23,13 @@ export const PHYSICS = {
     // Center of mass offset in car-local space (+z = towards the rear).
     // A low CoM keeps the car planted, similar to RL.
     centerOfMass: { x: 0, y: -0.12, z: 0.08 },
-    friction: 0.5,
+    friction: 0.3,
     restitution: 0,
+    arenaLengthScale: 0.8,    // length of the box used against floor / walls, relative to the hitbox
     maxSpeed: 23,             // hard cap on |velocity|
     supersonicSpeed: 22,
+    supersonicKeepSpeed: 21,  // once supersonic, the trail stays on down to this speed...
+    supersonicKeepTime: 1,    // ...for at most this long (s)
     maxAngularSpeed: 5.5,     // rad/s, hard cap (RL value)
 
     wheels: {
@@ -37,9 +40,9 @@ export const PHYSICS = {
       suspensionRestLength: 0.151,
       // Per-wheel spring, normalized by the wheel's share of the mass:
       // accel = k * compression + c * compressionVelocity.
-      suspensionStiffness: 900,
-      dampingCompression: 40,
-      dampingRelaxation: 50,
+      suspensionStiffness: 500,
+      dampingCompression: 25,
+      dampingRelaxation: 40,
       maxSuspensionAccel: 600,
       groundedWheelCount: 3,  // wheels needed to count as "on ground"
     },
@@ -64,7 +67,7 @@ export const PHYSICS = {
       handbrakeGripMultiplier: 0.1,
       handbrakeRiseRate: 5,
       handbrakeFallRate: 2,
-      groundTiltDamping: 1.5,  // extra pitch/roll damping with wheels down
+      groundTiltDamping: 6,  // extra pitch/roll damping with wheels down
     },
 
     sticky: {
@@ -79,31 +82,38 @@ export const PHYSICS = {
       damping: { pitch: 2.798, yaw: 1.886, roll: 4.472 },
     },
 
+    // Holding gas with the body or 1-3 wheels touching a surface rolls the car back onto its wheels.
+    autoRoll: { force: 1.0, torque: 80 },
+
+    // Jump, double jump and dodge follow the measured Rocket League model
+    // (RLUtilities / RocketSim, Unreal units / 100). See docs/TUNING.md.
     jump: {
-      impulse: 2.9167,         // m/s instant
-      takeoffPitch: 2.8,       // rad/s nose-up angular impulse; front wheels lift first
+      impulse: 2.9167,         // m/s instant, straight along the roof direction (no nose lift)
       holdAccel: 14.583,       // m/s² while held
+      earlyHoldScale: 0.62,    // the hold force is weaker during the first minHoldTime
       minHoldTime: 0.025,
       maxHoldTime: 0.2,
       doubleJumpImpulse: 2.9167,
       doubleJumpWindow: 1.25,  // s after the first jump ends
-      landingGuard: 0.1,       // s; ignore ground contact right after a jump
+      landingGuard: 0.05,      // s; ignore ground contact right after a jump
     },
 
     dodge: {
       impulse: 5,              // m/s
-      deadzone: 0.5,           // |pitch| + |steer| needed for a dodge
+      deadzone: 0.5,           // |pitch| + |yaw| + |roll| needed for a dodge
       forwardMaxSpeedScale: 1.0,
       sideMaxSpeedScale: 1.9,
       backwardMaxSpeedScale: 2.5,
       backwardScale: 16 / 15,
       torqueTime: 0.65,        // s of flip rotation
-      angularSpeed: 5.5,       // rad/s target spin
-      angularAccel: 140,       // rad/s² to reach the spin
+      pitchAccel: 224,         // rad/s² of front / back flips
+      rollAccel: 260,          // rad/s² of side flips
+      pitchLockTime: 0.3,      // s after the flip during which pitch input is ignored
+      // Vertical speed is braked from zDampStart: always until zDampEnd, afterwards only
+      // while falling. The car keeps rising for a moment, then hangs flat through the flip.
       zDampStart: 0.15,
       zDampEnd: 0.21,
-      zDampPerTick120: 0.35,   // vertical velocity damping per 1/120 s
-      cancelEnabled: true,
+      zDampPerTick120: 0.35,   // share of vertical speed removed per 1/120 s
     },
 
     recovery: {
@@ -142,7 +152,7 @@ export const PHYSICS = {
     startAmount: 33.3,
     consumptionPerSecond: 33.3,
     groundAccel: 9.9167,
-    airAccel: 15,
+    airAccel: 10.5833,         // hovering needs the nose ~38° up, like the real game
     minActiveTime: 0.1,
   },
 

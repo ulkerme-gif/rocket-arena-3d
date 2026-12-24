@@ -7,6 +7,7 @@ import { Renderer } from './visuals/Renderer.js';
 import { ArenaView } from './visuals/ArenaView.js';
 import { GameView } from './visuals/GameView.js';
 import { CameraRig } from './camera/CameraRig.js';
+import { setBoostGauge } from './ui/boostGauge.js';
 import { InputManager } from './input/InputManager.js';
 import { Settings } from './ui/Settings.js';
 import { advanceAccumulator } from './core/GameLoop.js';
@@ -426,7 +427,7 @@ class OnlineApp {
     const me = state.cars.find(c => c.id === this.myId);
     const boost = Math.round(me?.boost || 0);
     el('online-boost-number').textContent = boost;
-    el('online-boost-fill').style.width = `${boost}%`;
+    setBoostGauge(el('online-boost'), boost);
     if (state.phase === 'countdown') {
       const n = Math.max(1, Math.ceil(state.countdown ?? 3));
       if (this.lastCount !== n) { this.toast(String(n), 850); this.lastCount = n; }
@@ -553,6 +554,7 @@ class OnlineApp {
     const frameDt = Math.max(0, (now - this.prevTime) / 1000);
     const dt = Math.min(0.06, frameDt);
     this.prevTime = now;
+    this.input.setAirborne(this.localCarAirborne());
     const input = this.input.poll();
     if (input.actions.ballCam) this.camera.toggleBallCam();
 
@@ -569,6 +571,11 @@ class OnlineApp {
     if (this.toastUntil && now > this.toastUntil) this.hideToast();
     this.renderer.render();
     requestAnimationFrame(this._frame);
+  }
+
+  localCarAirborne() {
+    const car = this.role === 'host' ? this.session?.match.sim?.carById.get(this.myId) : this.view?.cars.get(this.myId);
+    return !!car && !car.state.onGround;
   }
 
   hostFrame(frameDt, dt, input) {

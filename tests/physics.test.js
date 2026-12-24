@@ -83,26 +83,24 @@ test('single jump reaches a RL-like height and lands', async () => {
   sim.dispose();
 });
 
-test('jump pitches the nose up so the front axle rises ahead of the rear', async () => {
+test('a jump goes straight up: the car stays level from takeoff to landing', async () => {
   const { sim, car } = await carSim();
   steps(sim, 0.5, ctl({}));
-  steps(sim, sim.dt, ctl({ jump: true }));
-  const frontY = car.wheels.slice(0, 2).reduce((sum, wheel) => sum + wheel.local.clone().applyQuaternion(car.quaternion).y, 0) / 2;
-  const rearY = car.wheels.slice(2).reduce((sum, wheel) => sum + wheel.local.clone().applyQuaternion(car.quaternion).y, 0) / 2;
-  assert.ok(car.forward.y > 0.015, `nose-up ${car.forward.y}`);
-  assert.ok(frontY > rearY + 0.02, `front axle ${frontY}, rear axle ${rearY}`);
+  let tilt = 0;
+  steps(sim, 1.6, (t) => ({ player: C({ jump: t < 0.2 }) }), () => (tilt = Math.max(tilt, Math.abs(car.forward.y), Math.abs(car.right.y))));
+  assert.ok(tilt < 0.05, `tilt ${tilt}`);
   sim.dispose();
 });
 
-test('air boost can overcome gravity with a moderate nose-up angle', async () => {
+for (const [degrees, climbs] of [[30, false], [48, true]]) test(`air boost with the nose ${degrees} degrees up ${climbs ? 'climbs' : 'is not enough to climb'} (hover is ~38)`, async () => {
   const { sim, car } = await carSim();
   car.reset({ x: 0, y: 8, z: 0 }, 0, 100);
-  const halfAngle = Math.PI / 12;
+  const halfAngle = (degrees * Math.PI) / 360;
   car.body.setRotation({ x: Math.sin(halfAngle), y: 0, z: 0, w: Math.cos(halfAngle) }, true);
   car._readBody();
   car.snapInterpolation();
   steps(sim, 0.5, ctl({ boost: true }));
-  assert.ok(car.velocity.y > 0, `vertical speed ${car.velocity.y}`);
+  assert.equal(car.velocity.y > 0, climbs, `vertical speed ${car.velocity.y}`);
   assert.ok(car.state.isBoosting);
   sim.dispose();
 });
