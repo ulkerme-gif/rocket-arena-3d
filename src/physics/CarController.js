@@ -699,6 +699,28 @@ export class CarController {
     this.snapInterpolation();
   }
 
+  /** Complete copy of the car (body + controller), for rewinding the guest's local world. */
+  save() {
+    const s = this.state;
+    return {
+      position: this.position.clone(), quaternion: this.quaternion.clone(),
+      velocity: this.velocity.clone(), angularVelocity: this.angularVelocity.clone(),
+      boost: this.boost,
+      state: { ...s, groundNormal: s.groundNormal.clone(), bodySurfaceNormal: s.bodySurfaceNormal.clone(), autoFlipTarget: s.autoFlipTarget.clone() },
+    };
+  }
+
+  load(saved) {
+    const { position: p, quaternion: q, velocity: v, angularVelocity: w, state: s } = saved;
+    this.body.setTranslation({ x: p.x, y: p.y, z: p.z }, true);
+    this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
+    this.body.setLinvel({ x: v.x, y: v.y, z: v.z }, true);
+    this.body.setAngvel({ x: w.x, y: w.y, z: w.z }, true);
+    this.boost = saved.boost;
+    this.state = { ...s, groundNormal: s.groundNormal.clone(), bodySurfaceNormal: s.bodySurfaceNormal.clone(), autoFlipTarget: s.autoFlipTarget.clone() };
+    this._readBody();
+  }
+
   capturePrevious() {
     this.prevPosition.copy(this.position);
     this.prevQuaternion.copy(this.quaternion);

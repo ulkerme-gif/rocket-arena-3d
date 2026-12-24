@@ -11,7 +11,7 @@ import { InputManager } from './input/InputManager.js';
 import { Settings } from './ui/Settings.js';
 import { ArenaView } from './visuals/ArenaView.js';
 import { GameView } from './visuals/GameView.js';
-import { Renderer } from './visuals/Renderer.js';
+import { Renderer, wantsFastGraphics } from './visuals/Renderer.js';
 import { CarView, restHeightOf } from './visuals/CarView.js';
 import { NameTags } from './visuals/NameTags.js';
 import { makeStaticCar } from './visuals/staticCar.js';
@@ -19,6 +19,7 @@ import { botCar, loadCar, saveCar } from './visuals/cars.js';
 import { disposeTree } from './visuals/carModels.js';
 import { Garage } from './ui/Garage.js';
 import { setBoostGauge } from './ui/boostGauge.js';
+import { setText } from './ui/dom.js';
 
 const el = (id) => document.getElementById(id);
 const show = (id, visible) => el(id).classList.toggle('hidden', !visible);
@@ -40,7 +41,7 @@ export class App {
     this.settings = new Settings(CONFIG);
     this.renderer = new Renderer(el('game-canvas'), CONFIG);
     this.arenaGeometry = buildArenaGeometry(CONFIG.arena);
-    this.arenaView = new ArenaView(this.renderer.scene, this.arenaGeometry, this.renderer.renderer);
+    this.arenaView = new ArenaView(this.renderer.scene, this.arenaGeometry, this.renderer.renderer, { fast: this.renderer.fast });
     this.camera = new CameraRig(this.renderer.camera, CONFIG.camera);
     this.input = new InputManager(CONFIG.controls);
     this.sim = null;
@@ -126,6 +127,7 @@ export class App {
     bind('setting-fov', 'fov');
     bind('setting-distance', 'distance');
     bind('setting-bot', 'botDifficulty', String);
+    bind('setting-quality', 'quality', String);
     el('setting-shadows').addEventListener('change', (e) => this.settings.set('shadows', e.target.checked));
     el('setting-ballcam').addEventListener('change', (e) => {
       this.settings.set('ballCamDefault', e.target.checked);
@@ -152,6 +154,7 @@ export class App {
     el('setting-distance').value = v.distance;
     el('distance-output').value = Number(v.distance).toFixed(1);
     el('setting-bot').value = v.botDifficulty;
+    el('setting-quality').value = v.quality;
     el('setting-shadows').checked = !!v.shadows;
     el('setting-ballcam').checked = !!v.ballCamDefault;
   }
@@ -196,6 +199,7 @@ export class App {
       this.sim.events.on('kickoff', () => this.camera.snap()),
       this.sim.events.on('warning', (e) => console.warn('[Arena]', e)),
     );
+    this.renderer.prepare();
     this.sim.start();
     this.controls = {};
     this.camera.setBallCam(CONFIG.camera.defaultBallCam);
@@ -261,6 +265,8 @@ export class App {
   }
 
   closeSettings() {
+    // The drawing path is chosen when the page loads: switch by reloading (from the menu only, never mid-match).
+    if (!this.sim && wantsFastGraphics(CONFIG.graphics) !== this.renderer.fast) { location.reload(); return; }
     show('settings-menu', false);
     if (this.settingsFrom === 'pause') show('pause-menu', true);
   }
@@ -277,7 +283,7 @@ export class App {
   }
 
   _announce(text, ms = 1800) {
-    el('center-message').textContent = text;
+    setText(el('center-message'), text);
     this.messageExpires = performance.now() + ms;
     show('center-message', true);
   }
@@ -392,18 +398,17 @@ export class App {
   _settingsOpen() { return !el('settings-menu').classList.contains('hidden'); }
 
   _updateHUD() {
-    const s = this.sim.getState();
-    el('score-blue').textContent = s.score.blue;
-    el('score-orange').textContent = s.score.orange;
-    el('clock').textContent = this.mode === MODE.TRAINING ? '∞' : s.isOvertime ? `+${fmtTime(s.overtimeElapsed)}` : fmtTime(s.timeRemaining);
-    el('period').textContent = this.mode === MODE.TRAINING ? 'FREE PLAY' : s.isOvertime ? 'OVERTIME' : this.matchLabel;
-    const me = s.cars.find((c) => c.id === 'player');
-    const boost = Math.round(me?.boost ?? 0);
-    el('boost-number').textContent = boost;
+    const r = this.sim.rules;
+    setText(el('score-blue'), r.score.blue);
+    setText(el('score-orange'), r.score.orange);
+    setText(el('clock'), this.mode === MODE.TRAINING ? '∞' : r.overtime ? `+${fmtTime(r.overtimeElapsed)}` : fmtTime(r.timeRemaining));
+    setText(el('period'), this.mode === MODE.TRAINING ? 'FREE PLAY' : r.overtime ? 'OVERTIME' : this.matchLabel);
+    const boost = Math.round(this.sim.carById.get('player')?.boost ?? 0);
+    setText(el('boost-number'), boost);
     setBoostGauge(el('boost-widget'), boost);
-    el('camera-label').innerHTML = `BALL CAM <strong>${this.camera.ballCam ? 'ON' : 'OFF'}</strong>`;
-    if (!this.paused && !this.matchEnded && s.phase === PHASE.COUNTDOWN) {
-      el('center-message').textContent = String(Math.max(1, Math.ceil(this.sim.rules.countdown)));
+    setText(el('camera-label').querySelector('strong'), this.camera.ballCam ? 'ON' : 'OFF');
+    if (!this.paused && !this.matchEnded && r.phase === PHASE.COUNTDOWN) {
+      setText(el('center-message'), Math.max(1, Math.ceil(r.countdown)));
       show('center-message', true);
     } else if (!this.paused && !this.matchEnded && performance.now() > this.messageExpires) {
       show('center-message', false);
@@ -411,7 +416,7 @@ export class App {
     show('debug-panel', this.showDebug);
     if (this.showDebug) {
       const bot = this.sim.bots.values().next().value;
-      el('debug-panel').textContent = `FPS ${this.loop.stats.fps} · TICK ${s.tick} · BOT ${bot?.debug?.mode ?? '-'} · BALL ${s.ball.position.x.toFixed(1)},${s.ball.position.y.toFixed(1)},${s.ball.position.z.toFixed(1)}`;
+      el('debug-panel').textContent = `FPS ${this.loop.stats.fps} · TICK ${this.sim.tick} · BOT ${bot?.debug?.mode ?? '-'} · BALL ${this.sim.ball.position.toArray().map((v) => v.toFixed(1)).join(',')}`;
     }
   }
 }

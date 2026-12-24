@@ -167,3 +167,27 @@ test('PeerJS gets our ICE list (STUN + optional TURN), never its discontinued TU
   guest.close();
   room.close();
 });
+
+test('fast packets use an unordered channel that never re-sends; without it they travel on the normal one', async (t) => {
+  t.after(keepAlive());
+  for (const fastChannel of [true, false]) {
+    const broker = createFakeBroker({ fastChannel });
+    const room = await HostedRoom.open({ Peer: broker.Peer });
+    let hostLink = null;
+    const got = [], text = [];
+    room.onConnection = (link) => { hostLink = link; link.onBinary = (b) => got.push([...new Uint8Array(b)]); link.onMessage = (m) => text.push(m); };
+    const guest = await joinHostedRoom({ Peer: broker.Peer, code: room.code });
+    await until(() => hostLink?.open);
+    assert.equal(guest.link.fastOpen, fastChannel);
+    if (fastChannel) assert.deepEqual({ ...guest.link.fast.options }, { negotiated: true, id: 100, ordered: false, maxRetransmits: 0 });
+    assert.equal(guest.link.sendFast(new Uint8Array([2, 7, 255]).buffer), true);
+    await until(() => got.length === 1);
+    assert.deepEqual(got[0], [2, 7, 255]);
+    assert.equal(text.length, 0, 'never reaches the message handler');
+    // A congested link skips packets instead of queueing old positions.
+    if (fastChannel) guest.link.fast.bufferedAmount = 50_000; else guest.link.conn.dataChannel.bufferedAmount = 50_000;
+    assert.equal(guest.link.sendFast(new ArrayBuffer(4)), false);
+    guest.close();
+    room.close();
+  }
+});

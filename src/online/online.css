@@ -57,3 +57,8 @@
 .online-form .team-size button { margin-top:0; }
 .car-link { margin:2px 0 4px; }
 .car-link b { color:#eaf4fb; font-weight:800; }
+
+/* Frame rate, ping and packet loss: tells a slow tablet from a slow network. */
+.net-label { position:absolute; left:26px; bottom:26px; pointer-events:none; padding:3px 7px; border-radius:4px; background:#07131fa6; color:#e4eff7;
+  font:700 10px/1.2 system-ui,sans-serif; letter-spacing:.08em; font-variant-numeric:tabular-nums; }
+@media (pointer:coarse){ .net-label { left:calc(20px + env(safe-area-inset-left)); top:calc(126px + env(safe-area-inset-top)); bottom:auto; } }

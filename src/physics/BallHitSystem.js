@@ -111,6 +111,26 @@ export class BallHitSystem {
     return found;
   }
 
+  /** Copy of the internal state, for rewinding the guest's local world (src/online/GuestWorld.js). */
+  save() {
+    const last = (map) => [...map].map(([id, v]) => [id, v.clone()]);
+    return {
+      contacts: [...this.contacts].map(([id, c]) => [id, { ...c }]),
+      pending: this.pending.map((p) => ({ ...p })),
+      preBall: this._preBall.clone(), prevPreBall: this._prevPreBall.clone(),
+      preCars: last(this._preCars), prevPreCars: last(this._prevPreCars),
+    };
+  }
+
+  load(s) {
+    this.contacts = new Map(s.contacts.map(([id, c]) => [id, { ...c }]));
+    this.pending = s.pending.map((p) => ({ ...p }));
+    this._preBall.copy(s.preBall);
+    this._prevPreBall.copy(s.prevPreBall);
+    this._preCars = new Map(s.preCars.map(([id, v]) => [id, v.clone()]));
+    this._prevPreCars = new Map(s.prevPreCars.map(([id, v]) => [id, v.clone()]));
+  }
+
   reset() {
     this.contacts.clear();
     this.pending.length = 0;

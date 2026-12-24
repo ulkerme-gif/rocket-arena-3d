@@ -1,5 +1,6 @@
 import { generateRoomCode, peerIdForRoom } from './roomCode.js';
 import { hasTurn, iceServers as configuredIceServers } from '../config/network.js';
+import { fromBase64, toBase64 } from './wire.js';
 
 /**
  * WebRTC transport built on PeerJS.
@@ -17,6 +18,13 @@ import { hasTurn, iceServers as configuredIceServers } from '../config/network.j
 export function peerOptions(iceServers = configuredIceServers()) {
   return { debug: 0, config: { iceServers, sdpSemantics: 'unified-plan' } };
 }
+/**
+ * Second data channel for snapshots and inputs. It is unordered and never re-sends: on Wi-Fi a lost packet
+ * must not hold back the newer ones behind it (that is what froze the picture on the reliable channel).
+ * Both sides open it with the same fixed id, so it needs no extra negotiation through PeerJS.
+ */
+const FAST_CHANNEL = Object.freeze({ negotiated: true, id: 100, ordered: false, maxRetransmits: 0 });
+const FAST_BACKLOG = 6000; // bytes; a congested link skips snapshots instead of queueing old ones
 const CHANNEL_OPTIONS = Object.freeze({ reliable: true, serialization: 'json', label: 'rocket-arena' });
 
 export async function loadPeerClass() {
@@ -93,6 +101,8 @@ export class ConnectionLink {
     this.now = now;
     this.timers = timers;
     this.onMessage = null;
+    this.onBinary = null; // (ArrayBuffer) => void, packets of sendFast()
+    this.fast = null;
     this.onOpen = null;
     this.onClose = null;
     this.onAnswered = null;
@@ -108,6 +118,7 @@ export class ConnectionLink {
     conn.on('open', () => {
       this.lastReceived = this.now();
       timers.clearTimeout(this.openTimer);
+      this._openFast();
       this.onOpen?.();
     });
     conn.on('data', (data) => this._receive(data));
@@ -133,6 +144,33 @@ export class ConnectionLink {
     return !this.closed && !!this.conn.open;
   }
 
+  _openFast() {
+    try {
+      const channel = this.conn.peerConnection?.createDataChannel?.('rocket-arena-fast', { ...FAST_CHANNEL });
+      if (!channel) return;
+      channel.binaryType = 'arraybuffer';
+      channel.onmessage = (event) => {
+        if (this.closed) return;
+        this.lastReceived = this.now();
+        if (event.data instanceof ArrayBuffer) this.onBinary?.(event.data);
+      };
+      this.fast = channel;
+    } catch { this.fast = null; /* sendFast() then uses the reliable channel */ }
+  }
+
+  get fastOpen() { return this.fast?.readyState === 'open'; }
+
+  /** Sends a small binary packet that may get lost. Returns false if it was skipped. */
+  sendFast(buffer) {
+    if (!this.open) return false;
+    if (this.fastOpen) {
+      if (this.fast.bufferedAmount > FAST_BACKLOG) return false;
+      try { this.fast.send(buffer); return true; } catch { return false; }
+    }
+    if (this.bufferedAmount > FAST_BACKLOG) return false;
+    return this.send({ type: 'bin', d: toBase64(buffer) });
+  }
+
   /** Bytes queued in the browser's send buffer; used to skip snapshots on a congested link. */
   get bufferedAmount() {
     return this.conn.dataChannel?.bufferedAmount ?? 0;
@@ -153,7 +191,14 @@ export class ConnectionLink {
   _receive(data) {
     if (this.closed) return;
     this.lastReceived = this.now();
-    if (data && typeof data === 'object' && data.type === 'ping') return;
+    if (data && typeof data === 'object') {
+      if (data.type === 'ping') return;
+      if (data.type === 'bin') {
+        const buffer = typeof data.d === 'string' && data.d.length < 4096 ? fromBase64(data.d) : null;
+        if (buffer) this.onBinary?.(buffer);
+        return;
+      }
+    }
     this.onMessage?.(data);
   }
 
@@ -169,6 +214,7 @@ export class ConnectionLink {
     this.closed = true;
     this.timers.clearTimeout(this.openTimer);
     this.timers.clearInterval(this.watch);
+    try { this.fast?.close(); } catch { /* already closed */ }
     try { this.conn.close(); } catch { /* already closed */ }
     this._onCloseInternal?.(reason);
     this.onClose?.(reason);

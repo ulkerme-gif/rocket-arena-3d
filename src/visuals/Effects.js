@@ -116,6 +116,11 @@ export class Effects {
     this._dust = new THREE.Color(0xbfc8b0);
     this.ribbons = new Map();
     this.nozzles = new Map(); // car id -> last nozzle position while boosting
+    // Hidden stand-ins for objects that appear later (streaks, goal wave): lets Renderer.prepare() compile them.
+    this._ribbon('ball', 0xffffff, 0.9, 0.42);
+    const wave = new THREE.Mesh(new THREE.SphereGeometry(1, 3, 2), new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
+    wave.visible = false;
+    parent.add(wave);
   }
 
   emit(x, y, z, vx, vy, vz, color, size, life, drag = 1.5, grav = 0) {

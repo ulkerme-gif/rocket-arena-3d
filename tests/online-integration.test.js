@@ -152,7 +152,7 @@ test('snapshots stream at 60 Hz, are compact, and acknowledge only inputs used b
   const before = guest.count('snapshot');
   tick(match, clock, 120); // one second of physics
   assert.equal(guest.count('snapshot') - before, 60);
-  assert.equal(host.count('snapshot') - 1, 60, 'host HUD gets the same stream locally');
+  assert.equal(host.count('snapshot') - 1, 20, 'the host only needs it for the score display');
 
   const snap = guest.last('snapshot').state;
   const bytes = JSON.stringify(guest.last('snapshot')).length;
@@ -181,14 +181,14 @@ test('snapshots stream at 60 Hz, are compact, and acknowledge only inputs used b
   match.dispose();
 });
 
-test('3v3 snapshot stays small enough for five guests on one tablet (40 Hz)', async () => {
+test('3v3 text snapshot (fallback form) stays small, 60 Hz', async () => {
   const { match, clock } = await hostedRoom(3);
   const guest = handle('guest');
   join(match, guest);
   match.startMatch();
   const before = guest.count('snapshot');
   tick(match, clock, 120);
-  assert.equal(guest.count('snapshot') - before, 40);
+  assert.equal(guest.count('snapshot') - before, 60);
   const bytes = JSON.stringify(guest.last('snapshot')).length;
   assert.ok(bytes < 2600, `3v3 snapshot is ${bytes} bytes`);
   assert.equal(guest.last('snapshot').state.cars.length, 6);

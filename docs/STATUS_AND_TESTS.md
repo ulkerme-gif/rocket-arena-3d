@@ -1,5 +1,15 @@
 # ROCKET ARENA 3D — STATUS & TEST REPORT (2026-12-24)
 
+## Akıcı online + hafif grafik yolu (2026-12-24, ikinci yama)
+- **Misafirin arabası anında tepki verir.** Misafir tablet maçın kendi kopyasını çalıştırır (`src/online/GuestWorld.js`): kendi arabası ve top, kurucuyla aynı fizikle, girdinin yol süresi kadar ileride. Girdiler ait oldukları simülasyon adımıyla etiketlenir, kurucu tam o adımda uygular; iki dünya normalde aynıdır. Farklılık olursa kurucunun durumuna geri sarılır, girdiler yeniden oynatılır, görüntü ~0,1 sn'de kayarak düzelir.
+- **Hızlı kanal:** Anlık durum ve girdiler sırasız, yeniden gönderilmeyen ikinci WebRTC kanalından ikili paketle gider (`src/net/wire.js`). Kaybolan paket arkasındakileri bekletmez. 1v1 paketi 824 → 123 bayt, 3v3 1815 → 283 bayt. Kanal açılamazsa aynı paketler eski güvenilir kanaldan gider.
+- **Simülasyon ölçümü** (dalgalı ev Wi-Fi'ı: 6-16 ms gecikme, %1,5 kayıp, 70 ms takılmalar): tuştan görüntüye 97 → 0 ms; uzak / TURN bağlantısında 216 → 0 ms. Misafirin gördüğü araba ve top, kurucudakinden zamanın %95'inde en çok 4 cm farklı.
+- **Tabletlerde hızlı çizim yolu** (`graphics.quality: 'auto'`): parlama ara katmanları yok, daha basit çim / duvar gölgelemesi, daha az seyirci. Yazılımsal çizicide kare maliyeti 731 → 390 ms. Ayarlar > Grafik kalitesi ile değiştirilebilir. Yetişemeyen cihazda çözünürlük 1,5 → 0,75'e kadar kendiliğinden düşer.
+- Ekran kartı programları maç başlarken derlenir (ilk boost / gol donması). Skor, süre ve boost yazıları sadece değişince yazılır.
+- Online ekranda **FPS · PING · KAYIP** satırı: FPS düşükse tablet, PING / KAYIP yüksekse ağ yavaştır.
+- `PROTOCOL_VERSION` 6: iki tablet de sayfayı yenilemeli.
+- Testler: `online-prediction` (paketler, üç ağ tipinde uyum ve akıcılık, zıplama tuşu kaybolmaması, gol / başlama / tekrar maç, mutatörler, 3v3), `p2p-transport` hızlı kanal. Ayrıca iki gerçek Chrome sayfası gerçek WebRTC ile 1v1 ve 2v2 oynatıldı (eşleştirme servisi taklit edildi).
+
 ## Uçuş, takla, kamera ve grafik (2026-12-24)
 Referans: RocketSim (Rocket League araç fiziğinin ölçülmüş, açık kaynak modeli). Aynı girdiler iki tarafta çalıştırılıp karşılaştırıldı.
 - **Zıplama:** Kalkışta burnu kaldıran 2,8 rad/s'lik itme kaldırıldı (araba kendi kendine ~57° dikiliyordu). Araba artık düz çıkar ve düz iner.

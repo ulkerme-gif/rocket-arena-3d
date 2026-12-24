@@ -8,6 +8,9 @@ import { ArenaView } from './visuals/ArenaView.js';
 import { GameView } from './visuals/GameView.js';
 import { CameraRig } from './camera/CameraRig.js';
 import { setBoostGauge } from './ui/boostGauge.js';
+import { setText } from './ui/dom.js';
+import { GuestWorld } from './online/GuestWorld.js';
+import { decodeSnapshot } from './net/wire.js';
 import { InputManager } from './input/InputManager.js';
 import { Settings } from './ui/Settings.js';
 import { advanceAccumulator } from './core/GameLoop.js';
@@ -18,7 +21,7 @@ import { expandState } from './net/snapshot.js';
 import { HostedRoom, describePeerError, joinHostedRoom, loadPeerClass } from './net/PeerTransport.js';
 import { describeNetwork, probeBroker, probeIce } from './net/networkCheck.js';
 import { PROTOCOL_VERSION, codeFromLocation, inviteLink, normalizeRoomCode, roomCodeProblem } from './net/roomCode.js';
-import { formatLabel, normalizeTeamSize } from './game/teams.js';
+import { formatLabel, normalizeTeamSize, seatList } from './game/teams.js';
 import { mutatorLabel, normalizeMutator } from './game/mutators.js';
 import { NameTags } from './visuals/NameTags.js';
 import { botCar, carInfo, carLabel, loadCar, saveCar } from './visuals/cars.js';
@@ -44,15 +47,15 @@ const LOST_CONNECTION = {
  * Online 1v1 / 2v2 / 3v3 without a server. The player who presses ODA KUR becomes
  * the host: the match (Rapier physics, rules, score, bots in empty seats) runs on
  * their tablet through MatchHost, and their own car is rendered straight from the
- * simulation. Guests connect with the room code over WebRTC, send controls and draw
- * the host's snapshots with RemoteGameView (interpolation + light prediction).
+ * simulation. Guests connect with the room code over WebRTC and run their own copy of
+ * the match (GuestWorld): their car answers at once, the host's snapshots keep it right.
  */
 class OnlineApp {
   constructor() {
     new Settings(CONFIG); // same FOV / camera / shadow preferences as the single-player game
     this.renderer = new Renderer(el('game-canvas'), CONFIG);
     this.arenaGeometry = buildArenaGeometry(CONFIG.arena);
-    this.arena = new ArenaView(this.renderer.scene, this.arenaGeometry, this.renderer.renderer);
+    this.arena = new ArenaView(this.renderer.scene, this.arenaGeometry, this.renderer.renderer, { fast: this.renderer.fast });
     this.orbitDims = this.arenaGeometry.dims;
     this.camera = new CameraRig(this.renderer.camera, CONFIG.camera);
     this.input = new InputManager(CONFIG.controls);
@@ -73,6 +76,8 @@ class OnlineApp {
     this.view = null;                         // guest: RemoteGameView
     this.gameView = null; this.viewSim = null; this.viewOff = null; this.accumulator = 0; // host
     this.pendingJump = false; this.lastSend = 0; this.inputSequence = 0;
+    this.matchId = null;                      // guest: the match the fast packets must belong to
+    this.net = { frames: 0, since: performance.now(), received: 0, lost: 0 };
     this.toastUntil = 0; this.wakeLock = null; this.wakeLockPending = false; this.wantWakeLock = false; this.prevTime = performance.now();
 
     try { el('player-name').value = localStorage.getItem(NAME_KEY) || el('player-name').value; } catch { /* private mode */ }
@@ -230,6 +235,7 @@ class OnlineApp {
     const { match } = session;
     const joinTimer = setTimeout(() => { if (!match.playerFor(link)) link.close('timeout'); }, 10000);
     link.onMessage = data => match.handlePacket(link, data);
+    link.onBinary = buffer => match.handleBinary(link, buffer);
     link.onClose = () => {
       clearTimeout(joinTimer);
       match.leave(link);
@@ -317,7 +323,9 @@ class OnlineApp {
     this.setBusy(true);
     this.status('Eşleştirme servisine bağlanılıyor…');
     try {
-      const [Peer] = await Promise.all([loadPeerClass(), this.modelsReady]);
+      // The guest predicts its own car, so it needs the physics too. If that fails, the match can still be watched and played with more delay.
+      const [Peer] = await Promise.all([loadPeerClass(), this.modelsReady,
+        this.loadRapier().catch(error => console.warn('[Online] physics unavailable, playing without prediction', error))]);
       if (token !== this.sessionToken) return;
       const connection = await joinHostedRoom({ Peer, code, onProgress: stage => {
         if (token !== this.sessionToken) return;
@@ -329,6 +337,7 @@ class OnlineApp {
       this.session = { connection, code };
       this.roomCode = code;
       connection.link.onMessage = data => { if (this.session?.connection === connection) this.handleMessage(data); };
+      connection.link.onBinary = buffer => { if (this.session?.connection === connection) this.handleFast(buffer); };
       connection.link.onClose = reason => { if (this.session?.connection === connection) this.lostConnection(reason); };
       connection.link.send({ type: 'join', name, version: PROTOCOL_VERSION, car: loadCar() });
       this.status(`${code} odasına bağlandın. Maç hazırlanıyor…`);
@@ -350,6 +359,13 @@ class OnlineApp {
   sendToHost(payload) {
     if (this.role === 'host') this.session?.match.handlePacket(this.session.local, payload);
     else if (this.role === 'guest') this.session?.connection.link.send(payload);
+  }
+
+  /** Guest: a binary snapshot from the fast channel. */
+  handleFast(buffer) {
+    if (!this.ready || !this.roster) return;
+    const state = decodeSnapshot(buffer, seatList(this.roster.teamSize), CONFIG.physics.ball.radius);
+    if (state && (this.matchId === null || state.matchId === this.matchId)) this.applySnapshot(state);
   }
 
   // ---------------------------------------------------------------- shared protocol
@@ -381,6 +397,7 @@ class OnlineApp {
       this.lastCount = null;
       if (playing) {
         this.padLayout = Array.isArray(msg.padLayout) ? msg.padLayout : null;
+        this.matchId = Number.isInteger(msg.matchId) ? msg.matchId : null;
         this.inputSequence = 0; this.pendingJump = false; this.lastSend = 0;
         show('room-card', false);
         this.toast('MAÇ BAŞLIYOR!', 2000);
@@ -409,31 +426,64 @@ class OnlineApp {
 
   applySnapshot(state) {
     if (!this.ready || !state.score || !Array.isArray(state.cars)) return;
+    if (this.state && this.state.matchId === state.matchId && state.tick <= this.state.tick) return; // overtaken on the way
     this.state = state;
     if (this.role === 'guest') {
       const full = expandState(state, this.padLayout);
       if (!this.view) {
-        this.view = new RemoteGameView(this.renderer, full, this.myId);
+        this.view = new RemoteGameView(this.renderer, full, this.myId, { world: this.createGuestWorld() });
         this.tagObjects = new Map([...this.view.views].map(([id, v]) => [id, v.group]));
         this.applyRoster();
+        this.renderer.prepare();
         this.camera.snap();
       } else this.view.onSnapshot(full);
     }
-    show('online-hud', true); show('online-boost', true); show('online-camera', true);
-    el('online-blue').textContent = state.score.blue;
-    el('online-orange').textContent = state.score.orange;
-    el('online-clock').textContent = state.isOvertime ? `+${clock(state.overtimeElapsed)}` : clock(state.timeRemaining);
-    el('online-period').textContent = state.isOvertime ? 'OVERTIME' : formatLabel(this.roster?.teamSize ?? 1);
-    const me = state.cars.find(c => c.id === this.myId);
-    const boost = Math.round(me?.boost || 0);
-    el('online-boost-number').textContent = boost;
-    setBoostGauge(el('online-boost'), boost);
+    if (this.hudShown !== true) { this.hudShown = true; show('online-hud', true); show('online-boost', true); show('online-camera', true); show('online-net', true); }
+    setText(el('online-blue'), state.score.blue);
+    setText(el('online-orange'), state.score.orange);
+    setText(el('online-clock'), state.isOvertime ? `+${clock(state.overtimeElapsed)}` : clock(state.timeRemaining));
+    setText(el('online-period'), state.isOvertime ? 'OVERTIME' : formatLabel(this.roster?.teamSize ?? 1));
     if (state.phase === 'countdown') {
       const n = Math.max(1, Math.ceil(state.countdown ?? 3));
       if (this.lastCount !== n) { this.toast(String(n), 850); this.lastCount = n; }
     } else if (this.lastCount !== null && state.phase === 'playing') {
       this.lastCount = null; this.toast('BAŞLA!', 850);
     }
+  }
+
+  showBoost(value) {
+    const boost = Math.round(value || 0);
+    setText(el('online-boost-number'), boost);
+    setBoostGauge(el('online-boost'), boost);
+  }
+
+  createGuestWorld() {
+    if (!this.rapier) return null;
+    const seats = this.roster?.seats ?? [];
+    const world = new GuestWorld({
+      RAPIER: this.rapier, mutator: this.mutator, myId: this.myId, seats: seatList(this.roster.teamSize), geometry: this.arenaGeometry,
+      carOf: id => seats.find(s => s.seat === id)?.car ?? botCar(id),
+    });
+    world.onTeleport = () => this.camera.snap();
+    return world;
+  }
+
+  /** Small line under BALL CAM: is it the tablet (FPS) or the network (ping, loss)? */
+  updateNetLabel(now) {
+    this.net.frames++;
+    const span = now - this.net.since;
+    if (span < 1000) return;
+    const fps = Math.round((this.net.frames * 1000) / span);
+    this.net.frames = 0; this.net.since = now;
+    const stats = this.view?.world?.stats;
+    let text = `FPS ${fps}`;
+    if (stats) {
+      const received = stats.received - this.net.received, lost = stats.lost - this.net.lost;
+      this.net.received = stats.received; this.net.lost = stats.lost;
+      if (stats.ping !== null) text += ` · PING ${Math.round(stats.ping)}`;
+      if (received >= 0 && received + lost > 0) text += ` · KAYIP %${Math.round((100 * Math.max(0, lost)) / (received + lost))}`;
+    } else if (this.role === 'host') text += ' · KURUCU';
+    setText(el('online-net'), text);
   }
 
   /** Names above other cars and everyone's car model, from the latest roster. Bots: by seat. */
@@ -455,7 +505,9 @@ class OnlineApp {
   disposeView() {
     if (this.view) this.tagObjects = null;
     this.view?.dispose(); this.view = null; this.state = null;
-    show('online-hud', false); show('online-boost', false); show('online-camera', false);
+    this.net.received = 0; this.net.lost = 0;
+    this.hudShown = false;
+    show('online-hud', false); show('online-boost', false); show('online-camera', false); show('online-net', false);
     this.camera.snap();
   }
 
@@ -471,6 +523,7 @@ class OnlineApp {
       this.gameView = new GameView(this.renderer, sim);
       this.tagObjects = new Map([...this.gameView.carViews].map(([id, v]) => [id, v.group]));
       this.applyRoster();
+      this.renderer.prepare();
       this.viewOff = sim.events.on('kickoff', () => this.camera.snap());
       this.camera.snap();
     }
@@ -508,7 +561,7 @@ class OnlineApp {
       session.connection.close();
     }
     this.ready = false; this.myId = null; this.myTeam = null; this.padLayout = null; this.pendingJump = false;
-    this.roomCode = null; this.roster = null;
+    this.roomCode = null; this.roster = null; this.matchId = null;
     this.nameTags.clear();
     el('online-room-tag').textContent = 'ONLINE';
     this.disposeView();
@@ -567,6 +620,7 @@ class OnlineApp {
       this.cameraLabel = cameraLabel;
       el('online-camera').innerHTML = `BALL CAM <strong>${cameraLabel}</strong>`;
     }
+    if (this.hudShown) this.updateNetLabel(now);
     if (this.tagObjects) this.updateNameTags();
     if (this.toastUntil && now > this.toastUntil) this.hideToast();
     this.renderer.render();
@@ -593,6 +647,7 @@ class OnlineApp {
     const car = sim?.carById.get(this.myId);
     if (!this.gameView || !sim || !car) { this.camera.updateOrbit(dt, this.orbitDims, focus.set(0, 1, 0)); return; }
     this.gameView.update(alpha, dt);
+    this.showBoost(car.boost);
     car.getRenderTransform(alpha, pos, quat);
     vel.copy(car.velocity);
     sim.ball.getRenderTransform(alpha, ball, ballQuat);
@@ -602,8 +657,10 @@ class OnlineApp {
   }
 
   guestFrame(now, dt, input) {
+    const link = this.session.connection.link;
     if (this.view && this.myId) {
-      this.view.update(dt);
+      this.view.update(dt, this.ready ? input.controls : null);
+      this.showBoost(this.view.localBoost ?? this.state?.cars.find(c => c.id === this.myId)?.boost);
       const car = this.view.cars.get(this.myId);
       if (car) {
         car.getRenderTransform(1, pos, quat);
@@ -613,7 +670,15 @@ class OnlineApp {
       }
     } else this.camera.updateOrbit(dt, this.orbitDims, focus.set(0, 1, 0));
 
-    const link = this.session.connection.link;
+    const world = this.view?.world;
+    if (world) {
+      if (this.ready && now - this.lastSend >= INPUT_INTERVAL_MS) {
+        this.lastSend = now;
+        const packet = world.inputPacket();
+        if (packet) link.sendFast(packet);
+      }
+      return;
+    }
     if (this.ready && link.open) {
       this.pendingJump ||= input.controls.jump;
       if (now - this.lastSend >= INPUT_INTERVAL_MS) {
@@ -627,4 +692,5 @@ class OnlineApp {
   }
 }
 
-new OnlineApp();
+const app = new OnlineApp();
+if (import.meta.env.DEV) window.rocketOnline = app; // local debugging only

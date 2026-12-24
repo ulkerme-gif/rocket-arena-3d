@@ -11,6 +11,7 @@ export class Settings {
     this.defaults = {
       fov: c.fov, distance: c.distance, height: c.height, angle: c.angle, stiffness: c.stiffness,
       ballCamDefault: c.defaultBallCam, botDifficulty: config.bot.difficulty, shadows: config.graphics.shadows,
+      quality: config.graphics.quality,
     };
     this.values = { ...this.defaults, ...this._load() };
     this.listeners = new Set();
@@ -65,6 +66,7 @@ export class Settings {
     cam.defaultBallCam = !!v.ballCamDefault;
     this.config.bot.difficulty = v.botDifficulty;
     this.config.graphics.shadows = !!v.shadows;
+    this.config.graphics.quality = ['auto', 'fast', 'high'].includes(v.quality) ? v.quality : 'auto'; // read once when the page loads
     for (const fn of this.listeners) fn(v);
   }
 }

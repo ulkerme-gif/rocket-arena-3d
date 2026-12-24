@@ -19,14 +19,23 @@ const error = (type) => Object.assign(new Error(type), { type });
 class FakePeerConnection extends Emitter {
   constructor() { super(); this.signalingState = 'stable'; this.iceConnectionState = 'new'; }
   addEventListener(type, fn) { this.on(type, fn); }
+  /** Pre-negotiated unordered channel, like the one ConnectionLink opens next to PeerJS' own. */
+  createDataChannel(label, options) {
+    const channel = { label, options, readyState: 'open', bufferedAmount: 0, sent: 0, onmessage: null,
+      close() { this.readyState = 'closed'; },
+      send: (data) => { channel.sent++; const copy = data.slice(0); setTimeout(() => { const other = this.partner?.fast; if (other?.readyState === 'open') other.onmessage?.({ data: copy }); }, 1); } };
+    this.fast = channel;
+    return channel;
+  }
   set(field, value, event) { this[field] = value; this.emit(event); }
 }
 
 /**
  * Options: offline (broker unreachable), hostAnswers (host replies to offers),
- * directPath (the data channel opens; false = NAT blocks every path).
+ * directPath (the data channel opens; false = NAT blocks every path),
+ * fastChannel (the browser can open the extra unordered channel).
  */
-export function createFakeBroker({ delayMs = 1, offline = false, hostAnswers = true, directPath = true } = {}) {
+export function createFakeBroker({ delayMs = 1, offline = false, hostAnswers = true, directPath = true, fastChannel = true } = {}) {
   const peers = new Map();
   const created = [];
   let anon = 0;
@@ -94,6 +103,8 @@ export function createFakeBroker({ delayMs = 1, offline = false, hostAnswers = t
         const remote = new FakeConnection(host, this.id, options);
         remote.other = conn;
         conn.other = remote;
+        if (fastChannel) { remote.peerConnection.partner = conn.peerConnection; conn.peerConnection.partner = remote.peerConnection; }
+        else for (const c of [remote, conn]) c.peerConnection.createDataChannel = undefined;
         host.emit('connection', remote);
         conn.peerConnection.set('signalingState', 'stable', 'signalingstatechange');
         if (!directPath) return; // answered, but no network path works (no TURN)

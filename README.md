@@ -19,7 +19,8 @@ GitHub Pages'te yayınlanır. **Hiçbir sunucu gerekmez**: Raspberry Pi, Render 
 - Odayı kuran tablet "geçici sunucu"dur: fizik, skor, kurallar ve botlar o tablette çalışır (`src/net/MatchHost.js`). Kurucunun kendi arabası doğrudan simülasyondan çizilir, gecikmesi yoktur.
 - Tabletler WebRTC ile doğrudan bağlanır (`src/net/PeerTransport.js`, PeerJS). Birbirlerini bulmak için PeerJS'in ücretsiz eşleştirme servisi (0.peerjs.com) **yalnızca bağlantı kurulurken** kullanılır; maç verisi oradan geçmez.
 - Oda kodu, kurucunun eşleştirme servisindeki adresidir (`src/net/roomCode.js`). Kodlarda 0/O, 1/I/L yoktur.
-- Misafirler kontrol gönderir, kurucudan saniyede 60 durum alır (3v3'te 40). Tüm arabalar ve top, kurucunun simülasyon saatine göre yerleştirilip pürüzsüz oynatılır; Wi-Fi dalgalanması titreme yapmaz (`src/online/SnapshotTimeline.js`, `src/online/RemoteGameView.js`).
+- Misafirin arabası kendi tabletinde anında tepki verir; kurucu saniyede 60 küçük paketle doğru durumu gönderir, fark olursa görüntü yumuşakça düzelir (`src/online/GuestWorld.js`, `src/net/wire.js`).
+- Sol üstteki **FPS · PING · KAYIP** satırı: FPS düşükse tablet zorlanıyor (Ayarlar > Grafik kalitesi: Hızlı, Gölgeler kapalı), PING / KAYIP yüksekse Wi-Fi yavaş.
 - Doğrudan bağlantı kurulamayan ağlar için aracı sunucu (TURN) `src/config/network.js` dosyasından ayarlanır (ücretsiz ExpressTURN hesabı; adımlar `TABLET_ODA_KURULUM.md` içinde). Lobideki **BAĞLANTIYI TEST ET** ağın ne izin verdiğini gösterir.
 - Kurucu Safari'den çıkarsa veya ekranı kilitlerse maç herkes için durur; kurucu odayı kapatınca oda biter.
 

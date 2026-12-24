@@ -14,15 +14,24 @@ const _y = new THREE.Vector3();
 const isTouch = () => (typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0)
   || (typeof matchMedia !== 'undefined' && matchMedia('(pointer:coarse)').matches);
 
+/** True when this device should use the fast drawing path (see config/graphics.js). */
+export function wantsFastGraphics(g) {
+  return g.quality === 'fast' || (g.quality !== 'high' && isTouch());
+}
+
 /** WebGL renderer, scene, camera, sky and lighting. Visual only. */
 export class Renderer {
   constructor(canvas, config) {
     this.config = config;
     const g = config.graphics;
-    // The scene is drawn into a multisampled buffer (see _buildComposer), so the canvas itself needs none.
-    const r = new THREE.WebGLRenderer({ canvas, antialias: g.antialias && !g.bloom, powerPreference: 'high-performance' });
+    this.fast = wantsFastGraphics(g);
+    this.useBloom = g.bloom && !this.fast;
+    // With glow the scene is drawn into a multisampled buffer first (see _buildComposer). The fast path
+    // draws straight into the canvas: tablets then antialias inside the GPU tile memory, almost for free.
+    const r = new THREE.WebGLRenderer({ canvas, antialias: g.antialias && !this.useBloom, powerPreference: 'high-performance', alpha: false, stencil: false });
     this.renderer = r;
-    this.pixelRatio = Math.min(window.devicePixelRatio || 1, isTouch() ? g.maxPixelRatioTouch : g.maxPixelRatio);
+    this.pixelRatio = Math.min(window.devicePixelRatio || 1, this.fast ? g.maxPixelRatioFast : g.maxPixelRatio);
+    this.shadowMapSize = this.fast ? g.shadowMapSizeFast : g.shadowMapSize;
     r.setPixelRatio(this.pixelRatio);
     r.setSize(window.innerWidth, window.innerHeight, false);
     r.outputColorSpace = THREE.SRGBColorSpace;
@@ -42,7 +51,7 @@ export class Renderer {
     const hemi = new THREE.HemisphereLight(0xe3efff, 0x7f8f72, g.hemiIntensity);
     const sun = new THREE.DirectionalLight(0xfff1d6, g.sunIntensity);
     sun.castShadow = g.shadows;
-    sun.shadow.mapSize.set(g.shadowMapSize, g.shadowMapSize);
+    sun.shadow.mapSize.set(this.shadowMapSize, this.shadowMapSize);
     const sc = sun.shadow.camera;
     sc.left = sc.bottom = -g.shadowRange;
     sc.right = sc.top = g.shadowRange;
@@ -80,7 +89,7 @@ export class Renderer {
     const g = this.config.graphics;
     this.composer = null;
     this.bloomPass = null;
-    if (!g.bloom) return;
+    if (!this.useBloom) return;
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
     const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType, samples: g.antialias ? g.msaaSamples : 0 });
     const composer = new EffectComposer(this.renderer, target);
@@ -130,7 +139,7 @@ export class Renderer {
     const g = this.config.graphics;
     this.camera.getWorldDirection(_view);
     _focus.copy(this.camera.position).addScaledVector(_view.setY(0).normalize(), g.shadowRange * 0.55).setY(0);
-    const texel = (2 * g.shadowRange) / g.shadowMapSize;
+    const texel = (2 * g.shadowRange) / this.shadowMapSize;
     _x.crossVectors(THREE.Object3D.DEFAULT_UP, SUN_DIRECTION).normalize();
     _y.crossVectors(SUN_DIRECTION, _x);
     const dx = _focus.dot(_x), dy = _focus.dot(_y);
@@ -139,7 +148,7 @@ export class Renderer {
     this.sun.position.copy(_focus).addScaledVector(SUN_DIRECTION, 80);
   }
 
-  /** Slow device: fewer pixels first, then no glow. Never goes back up, so it cannot flicker between levels. */
+  /** Slow device: fewer pixels first, then no glow / shadows. Never goes back up, so it cannot flicker between levels. */
   _adapt() {
     const g = this.config.graphics;
     const now = performance.now();
@@ -147,13 +156,24 @@ export class Renderer {
     this._slow.last = now;
     if (!g.adaptive || ms > 120 || ms <= 0) return; // first frame, tab switch, loading
     this._slow.time += ms;
-    if (++this._slow.frames < 90) return;
+    if (++this._slow.frames < 60) return;
     const average = this._slow.time / this._slow.frames;
     this._slow.time = 0;
     this._slow.frames = 0;
     if (average < g.slowFrameMs) return;
-    if (this.pixelRatio > g.minPixelRatio) this.setPixelRatio(Math.max(g.minPixelRatio, this.pixelRatio - 0.25));
+    const lowest = this.fast ? g.minPixelRatioFast : g.minPixelRatio;
+    if (this.pixelRatio > lowest) this.setPixelRatio(Math.max(lowest, this.pixelRatio - (average > 28 ? 0.5 : 0.25)));
     else if (this.bloomPass?.enabled) this.bloomPass.enabled = false;
+    else if (this.sun.castShadow && average > 24) this.setShadows(false);
+  }
+
+  /** Compiles every shader of the current scene now, so the first boost or goal does not freeze the picture. */
+  prepare() {
+    const r = this.renderer;
+    r.setRenderTarget(this.composer ? this.composer.renderTarget2 : null);
+    try { r.compile(this.scene, this.camera); } catch (error) { console.warn('[Graphics] shaders are compiled on first use', error); }
+    r.setRenderTarget(null);
+    this._slow.last = 0; // the pause is not a slow frame
   }
 
   render() {

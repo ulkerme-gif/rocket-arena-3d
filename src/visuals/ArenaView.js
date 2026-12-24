@@ -79,11 +79,13 @@ function sweep(ring, profile, colorAt = null) {
  * colliders (floor outline, wall band, goals), plus stadium decoration.
  */
 export class ArenaView {
-  constructor(scene, geometry, webglRenderer) {
+  /** fast: cheaper shading and fewer spectators for tablets (see config/graphics.js). */
+  constructor(scene, geometry, webglRenderer, { fast = false } = {}) {
+    this.fast = fast;
     this.group = new THREE.Group();
     this.group.name = 'arena';
     scene.add(this.group);
-    const aniso = webglRenderer ? Math.min(8, webglRenderer.capabilities.getMaxAnisotropy()) : 4;
+    const aniso = webglRenderer ? Math.min(fast ? 4 : 8, webglRenderer.capabilities.getMaxAnisotropy()) : 4;
     this.textures = {
       field: createFieldTexture(geometry, aniso),
       grass: createGrassDetail(aniso),
@@ -109,14 +111,16 @@ export class ArenaView {
     const bT = d.b + d.gd;
     for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) + d.a) / (2 * d.a), (pos.getZ(i) + bT) / (2 * bT));
     uv.needsUpdate = true;
-    const material = new THREE.MeshStandardMaterial({ map: this.textures.field, roughness: 0.96, metalness: 0, envMapIntensity: 0.6 });
+    const material = this.fast
+      ? new THREE.MeshLambertMaterial({ map: this.textures.field, color: 0xf4fff0 })
+      : new THREE.MeshStandardMaterial({ map: this.textures.field, roughness: 0.96, metalness: 0, envMapIntensity: 0.6 });
     // Two scales of grass over the painted field: sharp near the car, no visible tiling far away.
     material.onBeforeCompile = (shader) => {
       shader.uniforms.uGrass = { value: this.textures.grass };
       shader.uniforms.uGrassScale = { value: new THREE.Vector2(d.a, bT) };
       shader.fragmentShader = `uniform sampler2D uGrass; uniform vec2 uGrassScale;\n${shader.fragmentShader}`.replace('#include <map_fragment>', `#include <map_fragment>
   vec2 grassUv = vMapUv * uGrassScale;
-  float grass = texture2D(uGrass, grassUv * 0.9).r * texture2D(uGrass, grassUv.yx * 0.13).r;
+  float grass = ${this.fast ? 'texture2D(uGrass, grassUv * 0.7).r * 0.5' : 'texture2D(uGrass, grassUv * 0.9).r * texture2D(uGrass, grassUv.yx * 0.13).r'};
   diffuseColor.rgb *= 0.62 + 1.55 * grass;`);
     };
     const floor = new THREE.Mesh(g, material);
@@ -127,7 +131,9 @@ export class ArenaView {
   _buildShell(geometry) {
     const d = geometry.dims;
     const t = this.textures;
-    const rampMat = new THREE.MeshStandardMaterial({ map: t.panel, vertexColors: true, roughness: 0.62, metalness: 0.08, envMapIntensity: 0.7 });
+    const rampMat = this.fast
+      ? new THREE.MeshLambertMaterial({ map: t.panel, vertexColors: true })
+      : new THREE.MeshStandardMaterial({ map: t.panel, vertexColors: true, roughness: 0.62, metalness: 0.08, envMapIntensity: 0.7 });
     const rampGeo = toGeometry(geometry.visual.ramp);
     const p = rampGeo.attributes.position, colors = new Float32Array(p.count * 3);
     const team = new THREE.Color(), c = new THREE.Color();
@@ -268,7 +274,7 @@ export class ArenaView {
     };
     const people = [];
     for (const [offset, y] of seats) {
-      for (let s = 0; s < ring.length; s += 1.0) {
+      for (let s = 0; s < ring.length; s += this.fast ? 1.45 : 1.0) {
         if (rnd() < 0.1) continue;
         const at = s + (rnd() - 0.5) * 0.4;
         let i = ring.pts.findIndex((p) => p.s > at);
@@ -280,7 +286,7 @@ export class ArenaView {
         people.push([x, y + 0.5, z, list[Math.floor(rnd() * list.length)], 0.85 + rnd() * 0.3]);
       }
     }
-    const crowd = new THREE.InstancedMesh(new THREE.SphereGeometry(0.46, 5, 4).scale(1, 1.3, 1), new THREE.MeshLambertMaterial(), people.length);
+    const crowd = new THREE.InstancedMesh((this.fast ? new THREE.SphereGeometry(0.52, 4, 3) : new THREE.SphereGeometry(0.46, 5, 4)).scale(1, 1.3, 1), new THREE.MeshLambertMaterial(), people.length);
     const m = new THREE.Matrix4(), col = new THREE.Color();
     people.forEach(([x, y, z, c, k], i) => {
       crowd.setMatrixAt(i, m.makeScale(k, k, k).setPosition(x, y, z));

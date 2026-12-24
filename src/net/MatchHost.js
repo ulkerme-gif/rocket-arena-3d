@@ -5,6 +5,7 @@ import { MODE } from '../game/constants.js';
 import { normalizeTeamSize, seatList } from '../game/teams.js';
 import { ZERO_INPUT, cleanInput, cleanName, asPacket } from './protocol.js';
 import { compactState, padLayoutOf } from './snapshot.js';
+import { LEAD_UNKNOWN, decodeInputs, encodeSnapshot } from './wire.js';
 import { PROTOCOL_VERSION } from './roomCode.js';
 import { botCar, cleanCar } from '../visuals/cars.js';
 import { MUTATOR, normalizeMutator } from '../game/mutators.js';
@@ -43,8 +44,9 @@ export class MatchHost {
     this.teamSize = normalizeTeamSize(teamSize);
     this.mutator = normalizeMutator(mutator);
     this.seats = seatList(this.teamSize);
-    // 60 snapshots/s (40/s in 3v3, where the host feeds five guests) keep guests smooth on Wi-Fi.
-    this.snapshotEvery = Math.max(1, snapshotEvery ?? (this.teamSize === 3 ? 3 : 2));
+    this.snapshotEvery = Math.max(1, snapshotEvery ?? 2); // 60/s: one small packet for everyone
+    this.matchId = 0;           // tells packets of a rematch apart from late ones of the last match
+    this.snapshotSequence = 0;
     this.inputTimeoutMs = inputTimeoutMs;
     this.maxMessagesPerSecond = maxMessagesPerSecond;
     this.now = now;
@@ -83,6 +85,47 @@ export class MatchHost {
     else if (packet.type === 'leave') this.leave(handle);
   }
 
+  /**
+   * Inputs of a guest that predicts its own car: controls for exact simulation ticks, a little ahead of
+   * time. Applying them on precisely those ticks makes the host's car follow the guest's prediction.
+   */
+  handleBinary(handle, buffer) {
+    const player = this.disposed ? null : this.playerFor(handle);
+    if (!player || player.local || !this.sim) return;
+    const t = this.now();
+    if (t - player.windowStart >= 1000) { player.windowStart = t; player.messages = 0; }
+    if (++player.messages > this.maxMessagesPerSecond) return;
+    const packet = decodeInputs(buffer);
+    if (!packet || packet.matchId !== (this.matchId & 255)) return;
+    const now = this.sim.tick;
+    if (packet.tick > now + 240) return;
+    const k = (player.ticks ??= { ring: new Array(256).fill(null), newest: 0, newestJump: false, current: ZERO_INPUT, missed: null, inject: 0 });
+    for (let i = packet.entries.length - 1; i >= 0; i--) { // oldest first
+      const tick = packet.tick - i;
+      if (tick <= k.newest) continue;
+      const controls = packet.entries[i];
+      // A jump tap that arrives after its tick was simulated still counts, just a moment later.
+      if (tick <= now && controls.jump && !k.newestJump) k.missed = controls;
+      k.ring[tick & 255] = { tick, controls };
+      k.newest = tick;
+      k.newestJump = controls.jump;
+    }
+    player.updatedAt = t;
+  }
+
+  /** Controls of a tick-tagged guest for the tick about to be simulated. */
+  _controlsAt(player, tick) {
+    const k = player.ticks;
+    const slot = k.ring[tick & 255];
+    if (slot?.tick === tick) k.current = slot.controls; // otherwise hold the last known controls
+    if (!k.missed) return k.current;
+    const wasDown = this.sim.carById.get(player.id).state.prevJump;
+    if (k.inject === 0 && wasDown) return { ...k.current, jump: false };
+    const { pitch, yaw, roll, steer } = k.missed;
+    if (++k.inject >= 4) { k.missed = null; k.inject = 0; }
+    return { ...k.current, pitch, yaw, roll, steer, jump: true };
+  }
+
   join(handle, name, { local = false, version = PROTOCOL_VERSION, car = null } = {}) {
     if (this.disposed || this.playerFor(handle)) return null;
     if (!local && version !== PROTOCOL_VERSION) {
@@ -101,6 +144,7 @@ export class MatchHost {
       lastSequence: 0,
       lastProcessedSequence: 0,
       updatedAt: 0,
+      ticks: null,       // guests on the fast channel: controls per simulation tick (see handleBinary)
       windowStart: this.now(),
       messages: 0,
     };
@@ -113,8 +157,8 @@ export class MatchHost {
       // Mid-match: take the wheel from the bot in this seat, in your own car.
       this.sim.bots.delete(player.id);
       this.sim.setCarModel(player.id, player.car);
-      this._send(player, { type: 'roomStatus', status: 'playing', padLayout: this.padLayout, mutator: this.mutator });
-      this._send(player, { type: 'snapshot', state: compactState(this.sim.getState(), 0) });
+      this._send(player, { type: 'roomStatus', status: 'playing', padLayout: this.padLayout, mutator: this.mutator, matchId: this.matchId });
+      if (!player.handle.sendFast) this._send(player, { type: 'snapshot', state: compactState(this.sim.getState(), 0) });
       this._notice(`${player.name} katıldı, botun yerine geçti.`, player);
       this._broadcastRoster();
     } else if (this.players.length === this.capacity) {
@@ -145,7 +189,9 @@ export class MatchHost {
   startMatch() {
     if (this.disposed || !this.players.length) return;
     this._disposeSim();
+    this.matchId = (this.matchId + 1) & 255;
     for (const p of this.players) {
+      p.ticks = null;
       p.input = { ...ZERO_INPUT, sequence: 0 };
       p.lastSequence = 0;
       p.lastProcessedSequence = 0;
@@ -171,10 +217,10 @@ export class MatchHost {
     this.sim.start();
     const initial = this.sim.getState();
     this.padLayout = padLayoutOf(initial);
-    this.broadcast({ type: 'roomStatus', status: 'playing', padLayout: this.padLayout, mutator: this.mutator });
+    this.broadcast({ type: 'roomStatus', status: 'playing', padLayout: this.padLayout, mutator: this.mutator, matchId: this.matchId });
     this._broadcastRoster();
     const base = compactState(initial, 0);
-    for (const p of this.players) this._send(p, { type: 'snapshot', state: base });
+    for (const p of this.players) if (!p.handle.sendFast) this._send(p, { type: 'snapshot', state: base });
   }
 
   /** Host-only: a fresh match with the same people once the previous one has ended. */
@@ -213,7 +259,8 @@ export class MatchHost {
     const inputs = {};
     for (const p of this.players) {
       const fresh = p.local || t - p.updatedAt < this.inputTimeoutMs;
-      inputs[p.id] = fresh ? p.input : { ...ZERO_INPUT, sequence: p.lastSequence };
+      inputs[p.id] = !fresh ? { ...ZERO_INPUT, sequence: p.lastSequence }
+        : p.ticks ? this._controlsAt(p, this.sim.tick + 1) : p.input;
     }
     this.sim.step(inputs);
     // ACK only controls actually used by this physics tick, never merely received ones.
@@ -221,8 +268,29 @@ export class MatchHost {
       if (inputs[p.id] === p.input) p.lastProcessedSequence = p.lastSequence;
     }
     if (this.sim && this.sim.tick % this.snapshotEvery === 0) {
-      const base = compactState(this.sim.getState(), 0);
-      for (const p of this.players) this._send(p, { type: 'snapshot', state: { ...base, lastProcessedSequence: p.lastProcessedSequence } });
+      this._sendSnapshots();
+    }
+  }
+
+  /** One binary packet shared by all guests; plain handles (and the host's own score display) get the readable form. */
+  _sendSnapshots() {
+    const { sim } = this;
+    let packet = null, base = null;
+    for (const p of this.players) {
+      if (p.handle.sendFast) {
+        packet ??= encodeSnapshot(sim, {
+          matchId: this.matchId,
+          sequence: ++this.snapshotSequence,
+          leadOf: (id) => {
+            const k = this.players.find((x) => x.id === id)?.ticks;
+            return k ? Math.max(-127, Math.min(127, k.newest - sim.tick)) : LEAD_UNKNOWN;
+          },
+        });
+        try { p.handle.sendFast(packet); } catch { /* skipped */ }
+      } else if (!p.local || sim.tick % (this.snapshotEvery * 3) === 0) {
+        base ??= compactState(sim.getState(), 0);
+        this._send(p, { type: 'snapshot', state: { ...base, lastProcessedSequence: p.lastProcessedSequence } });
+      }
     }
   }
 
