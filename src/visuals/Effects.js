@@ -4,8 +4,8 @@ const MAX = 1600;
 const VERT = `attribute float aSize; attribute float aAlpha; attribute vec3 aColor;
 varying vec3 vColor; varying float vAlpha; uniform float uScale;
 void main() {
-  vColor = aColor; vAlpha = aAlpha;
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  vColor = aColor; vAlpha = aAlpha * smoothstep(0.8, 3.2, -mv.z); // never a glare right in front of the camera
   gl_PointSize = aSize * uScale / max(0.1, -mv.z);
   gl_Position = projectionMatrix * mv;
 }`;
@@ -17,11 +17,16 @@ void main() {
   gl_FragColor = vec4(vColor, a * a * vAlpha);
 }`;
 
+const DEBRIS = 72;        // flying pieces of blown up cars, drawn with one instanced mesh
+const DEBRIS_LIFE = 1.9;  // s
 const RIBBON_POINTS = 22;
 const RIBBON_LIFE = 0.42; // s
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
 const _p = new THREE.Vector3();
+const _m = new THREE.Matrix4();
+const _q = new THREE.Quaternion();
+const _s = new THREE.Vector3();
 
 /** A camera-facing streak behind a fast object; fades out from its tail. */
 class Ribbon {
@@ -116,6 +121,16 @@ export class Effects {
     this._dust = new THREE.Color(0xbfc8b0);
     this.ribbons = new Map();
     this.nozzles = new Map(); // car id -> last nozzle position while boosting
+    // Car pieces after a demolition: bent panels and trim that bounce, tumble and shrink away.
+    this.debris = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial(), DEBRIS);
+    this.debris.setColorAt(0, this._white);
+    this.debris.frustumCulled = false;
+    this.debris.visible = false;
+    this.debris.count = 0;
+    parent.add(this.debris);
+    this.pieces = [];
+    this._ember = new THREE.Color(0xff5a12);
+    this._smoke = new THREE.Color(0x6d6a66);
     // Hidden stand-ins for objects that appear later (streaks, goal wave): lets Renderer.prepare() compile them.
     this._ribbon('ball', 0xffffff, 0.9, 0.42);
     const wave = new THREE.Mesh(new THREE.SphereGeometry(1, 3, 2), new THREE.MeshBasicMaterial({ transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }));
@@ -140,13 +155,86 @@ export class Effects {
       const c = this._c.copy(color).lerp(this._white, Math.random() * 0.5).multiplyScalar(1.8);
       this.emit(p.x, p.y, p.z, s * Math.cos(th) * speed, Math.abs(u) * speed * 0.8 + 2, s * Math.sin(th) * speed, c, 0.5 + Math.random() * 0.9, 0.8 + Math.random() * 0.9, 1.4, -5);
     }
+    this._wave(p.x, p.y, p.z, color);
+  }
+
+  _wave(x, y, z, color, { speed = 40, life = 0.6, opacity = 0.55 } = {}) {
     const wave = new THREE.Mesh(
       new THREE.SphereGeometry(1, 24, 16),
-      new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.55, blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.MeshBasicMaterial({ color, transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false }),
     );
-    wave.position.set(p.x, p.y, p.z);
+    wave.position.set(x, y, z);
     this.parent.add(wave);
-    this.waves.push({ mesh: wave, t: 0 });
+    this.waves.push({ mesh: wave, t: 0, speed, life, opacity });
+  }
+
+  /** A car blows up: fireball, sparks, a short shock wave and pieces in the car's own colours. */
+  demolition(p, velocity, teamColor, paint = null) {
+    const y = Math.max(0.35, p.y);
+    const vx = velocity.x * 0.35, vy = velocity.y * 0.2, vz = velocity.z * 0.35; // the fire keeps some of the car's way
+    const ball = () => { const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, s = Math.sqrt(1 - u * u); return _a.set(s * Math.cos(th), Math.abs(u), s * Math.sin(th)); };
+    for (let i = 0; i < 44; i++) { // fire
+      const d = ball(), v = 1 + Math.random() * 7;
+      this.emit(p.x + d.x * 0.4, y + d.y * 0.3, p.z + d.z * 0.4, vx + d.x * v, vy + d.y * v + 1.5, vz + d.z * v,
+        this._c.copy(this._ember).lerp(this._gold, Math.random() * 0.6).multiplyScalar(0.75), 0.7 + Math.random() * 0.8, 0.3 + Math.random() * 0.35, 3, 2);
+    }
+    for (let i = 0; i < 60; i++) { // sparks
+      const d = ball(), v = 8 + Math.random() * 16;
+      this.emit(p.x, y, p.z, vx + d.x * v, vy + d.y * v * 0.8 + 2, vz + d.z * v,
+        this._c.copy(i % 3 ? this._gold : teamColor).lerp(this._white, Math.random() * 0.5).multiplyScalar(1.8), 0.16 + Math.random() * 0.22, 0.6 + Math.random() * 0.7, 1.2, -10);
+    }
+    for (let i = 0; i < 16; i++) { // glowing smoke that rises
+      const d = ball(), v = 0.6 + Math.random() * 2;
+      this.emit(p.x + d.x * 0.8, y + d.y * 0.6, p.z + d.z * 0.8, vx * 0.4 + d.x * v, 1.5 + Math.random() * 2.5, vz * 0.4 + d.z * v,
+        this._c.copy(this._smoke).multiplyScalar(0.28), 1.3 + Math.random() * 0.9, 0.8 + Math.random() * 0.8, 1.5, 0.5);
+    }
+    this._wave(p.x, y, p.z, this._fire, { speed: 13, life: 0.2, opacity: 0.32 });
+    const colors = paint ? [paint.main, paint.main, paint.accent, 0x17181b] : [teamColor, 0x8a9099, 0x17181b];
+    for (let i = 0; i < 26; i++) {
+      if (this.pieces.length >= DEBRIS) this.pieces.shift();
+      const d = ball(), v = 3 + Math.random() * 9;
+      this.pieces.push({
+        t: 0, color: new THREE.Color(colors[i % colors.length]),
+        p: new THREE.Vector3(p.x + d.x * 0.5, y + d.y * 0.3, p.z + d.z * 0.7),
+        v: new THREE.Vector3(vx * 1.4 + d.x * v, vy + 2.5 + d.y * v * 0.9, vz * 1.4 + d.z * v),
+        axis: new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize(),
+        spin: 6 + Math.random() * 16, turn: Math.random() * 6,
+        size: new THREE.Vector3(0.08 + Math.random() * 0.26, 0.02 + Math.random() * 0.05, 0.1 + Math.random() * 0.34),
+      });
+    }
+  }
+
+  /** Back on the field: a ring of light in the team colour. */
+  respawn(p, teamColor) {
+    for (let i = 0; i < 30; i++) {
+      const a = (i / 30) * Math.PI * 2;
+      this.emit(p.x + Math.cos(a) * 1.1, 0.15, p.z + Math.sin(a) * 1.1, Math.cos(a) * 0.6, 2.5 + Math.random() * 3, Math.sin(a) * 0.6,
+        this._c.copy(teamColor).lerp(this._white, 0.35).multiplyScalar(1.5), 0.3, 0.55 + Math.random() * 0.25, 1.4, -1);
+    }
+  }
+
+  _movePieces(dt) {
+    const pieces = this.pieces;
+    if (!pieces.length && !this.debris.visible) return;
+    for (const q of pieces) {
+      q.t += dt;
+      q.v.y -= 12 * dt;
+      q.p.addScaledVector(q.v, dt);
+      if (q.p.y < 0.05) { q.p.y = 0.05; q.v.y = Math.abs(q.v.y) * 0.35; q.v.x *= 0.6; q.v.z *= 0.6; q.spin *= 0.55; }
+      q.turn += q.spin * dt;
+    }
+    while (pieces.length && pieces[0].t > DEBRIS_LIFE) pieces.shift();
+    pieces.forEach((q, i) => {
+      // Shrinks away at the end, and right in front of the camera so that no panel ever covers the view.
+      const near = this._eye ? THREE.MathUtils.smoothstep(q.p.distanceTo(this._eye), 1.5, 5) : 1;
+      const k = Math.min(1, Math.max(0, DEBRIS_LIFE - q.t) / 0.5) * near;
+      this.debris.setMatrixAt(i, _m.compose(q.p, _q.setFromAxisAngle(q.axis, q.turn), _s.copy(q.size).multiplyScalar(k)));
+      this.debris.setColorAt(i, q.color);
+    });
+    this.debris.count = pieces.length;
+    this.debris.visible = pieces.length > 0;
+    this.debris.instanceMatrix.needsUpdate = true;
+    if (this.debris.instanceColor) this.debris.instanceColor.needsUpdate = true;
   }
 
   sparks(p, strength) {
@@ -189,6 +277,7 @@ export class Effects {
 
   /** Everything that trails behind one car. Call once per frame after its view moved; moving = false (pause, end screen) only lets it fade. */
   car(dt, view, teamColor, camera, moving = true) {
+    this._eye = camera.position;
     const car = view.car, s = car.state;
     if (s.isBoosting && moving) this._exhaust(car.id, view.nozzleWorld(_p), car.forward, car.velocity, teamColor);
     else if (!s.isBoosting) this.nozzles.delete(car.id);
@@ -224,6 +313,7 @@ export class Effects {
 
   update(dt, scale) {
     this.material.uniforms.uScale.value = scale;
+    this._movePieces(dt);
     let i = 0;
     while (i < this.count) {
       this.life[i] -= dt;
@@ -249,9 +339,9 @@ export class Effects {
     for (let w = this.waves.length - 1; w >= 0; w--) {
       const wave = this.waves[w];
       wave.t += dt;
-      wave.mesh.scale.setScalar(1 + wave.t * 40);
-      wave.mesh.material.opacity = Math.max(0, 0.55 * (1 - wave.t / 0.6));
-      if (wave.t > 0.6) {
+      wave.mesh.scale.setScalar(1 + wave.t * wave.speed);
+      wave.mesh.material.opacity = Math.max(0, wave.opacity * (1 - wave.t / wave.life));
+      if (wave.t > wave.life) {
         this.parent.remove(wave.mesh);
         wave.mesh.geometry.dispose();
         wave.mesh.material.dispose();

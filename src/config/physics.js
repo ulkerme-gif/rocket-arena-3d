@@ -162,6 +162,12 @@ export const PHYSICS = {
     pickupHeight: 1.7,
   },
 
+  // Supersonic nose first into an opponent = that car explodes and comes back at its own end.
+  demolition: {
+    respawnDelay: 3,           // s
+    frontPart: 0.7,            // the contact must be this far (0..1) from the attacker's middle to its nose
+  },
+
   arenaSurface: {
     friction: 1.0,             // multiplied with the other collider's value
     restitution: 1.0,

@@ -45,6 +45,7 @@ export function compactState(state, lastProcessedSequence = 0) {
       onGround: !!c.onGround,
       isBoosting: !!c.isBoosting,
       isSupersonic: !!c.isSupersonic,
+      demolished: !!c.demolished,
     })),
     pads: state.boostPads.map((p) => (p.active ? '1' : '0')).join(''),
   };

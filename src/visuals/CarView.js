@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { CONFIG } from '../config/index.js';
 import { carShape, restSuspension, shapeRestHeight } from '../game/carPhysics.js';
-import { DEFAULT_CAR, cleanCar } from './cars.js';
+import { DEFAULT_CAR, carInfo, cleanCar } from './cars.js';
 import { carModel } from './carModels.js';
 
 /** Team colours: the glow under every car (the cars keep their own paint). */
@@ -61,14 +61,11 @@ export class CarView {
     this.glow.renderOrder = 1;
     this.group.add(this.glow);
 
+    // Boost flame, one per rocket nozzle (drawn for a nozzle of radius 0.12 m and scaled to the real one).
     const cone = (r, length) => new THREE.ConeGeometry(r, length, 14, 1, true).rotateX(Math.PI / 2).translate(0, 0, length / 2);
     const flameMat = (color, k, opacity) => new THREE.MeshBasicMaterial({ color: new THREE.Color(color).multiplyScalar(k), transparent: true, opacity, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide });
+    this.flameParts = [[cone(0.12, 0.95), flameMat(0xff7a1c, 1.1, 0.5)], [cone(0.08, 0.6), flameMat(0xffc46a, 1.5, 0.8)], [cone(0.045, 0.3), flameMat(0xfff3d8, 2, 0.9)]];
     this.flame = new THREE.Group();
-    this.flame.add(
-      new THREE.Mesh(cone(0.15, 0.95), flameMat(0xff7a1c, 1.1, 0.5)),
-      new THREE.Mesh(cone(0.09, 0.6), flameMat(0xffc46a, 1.5, 0.8)),
-      new THREE.Mesh(cone(0.05, 0.3), flameMat(0xfff3d8, 2, 0.9)),
-    );
     this.flame.visible = false;
     this.group.add(this.flame);
 
@@ -98,8 +95,23 @@ export class CarView {
     const hb = shape.hitbox;
     this.glow.scale.set(hb.halfWidth * 2 + 0.7, 1, hb.halfLength * 2 + 0.7);
     this.glow.position.set(0, -yc + 0.03, 0);
-    this.nozzleLocal.set(0, hb.bottom + (hb.top - hb.bottom) * 0.3 - yc, hb.halfLength + 0.03);
-    this.flame.position.copy(this.nozzleLocal).setZ(this.nozzleLocal.z - 0.04);
+    this._placeFlames(carInfo(next).nozzles ?? [{ x: 0, y: hb.bottom + (hb.top - hb.bottom) * 0.3, z: hb.halfLength - 0.01, r: 0.12 }], yc);
+  }
+
+  /** nozzles: mouths of the rockets in model coordinates. The exhaust trail starts from their middle. */
+  _placeFlames(nozzles, yc) {
+    this.flame.clear(); // geometry and materials are reused
+    this.nozzleLocal.set(0, 0, 0);
+    for (const n of nozzles) {
+      const one = new THREE.Group();
+      for (const [geometry, material] of this.flameParts) one.add(new THREE.Mesh(geometry, material));
+      const k = n.r / 0.12;
+      one.position.set(n.x, n.y - yc, n.z - 0.06);
+      one.scale.set(k, k, Math.sqrt(k));
+      this.flame.add(one);
+      this.nozzleLocal.add(_acc.set(n.x, n.y - yc, n.z + 0.03));
+    }
+    this.nozzleLocal.divideScalar(nozzles.length);
   }
 
   _buildFromModel(model) {
@@ -147,6 +159,8 @@ export class CarView {
     car.getRenderTransform(alpha, this.renderPos, this.renderQuat);
     this.group.position.copy(this.renderPos);
     this.group.quaternion.copy(this.renderQuat);
+    this.group.visible = !car.demolished;
+    if (car.demolished) { this.lastVelocity = null; return; } // blown up: nothing to draw until it is back
     this._animateSuspension(dt);
     for (let i = 0; i < this.wheelViews.length; i++) {
       const w = car.wheels[i], v = this.wheelViews[i];
@@ -157,7 +171,7 @@ export class CarView {
       v.spin.rotation.x = -w.spin;
     }
     this.flame.visible = s.isBoosting;
-    if (s.isBoosting) this.flame.scale.set(1, 1, (s.isSupersonic ? 1.35 : 1) * (0.85 + Math.random() * 0.3));
+    if (s.isBoosting) for (const one of this.flame.children) one.children[0].scale.z = one.children[1].scale.z = (s.isSupersonic ? 1.35 : 1) * (0.85 + Math.random() * 0.3);
     // The team light belongs to the ground under the car: it goes out as soon as the car takes off.
     const target = s.onGround ? 0.6 : 0;
     this.glowMat.opacity += (target - this.glowMat.opacity) * (dt > 0 ? 1 - Math.exp(-14 * dt) : 1);

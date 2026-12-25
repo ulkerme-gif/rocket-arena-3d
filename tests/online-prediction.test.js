@@ -14,7 +14,7 @@ const RADIUS = 0.93;
 test('snapshot packets: one network packet even in 3v3, and the numbers survive the trip', async () => {
   for (const size of [1, 2, 3]) {
     const seats = seatList(size);
-    const sim = await createSim({ mode: 'match', players: seats.map((s) => ({ ...s, kind: 'human', car: 'spor-siyah' })) });
+    const sim = await createSim({ mode: 'match', players: seats.map((s) => ({ ...s, kind: 'human', car: 'poyraz-siyah' })) });
     steps(sim, 4, () => Object.fromEntries(seats.map((s) => [s.id, C({ throttle: 1, steer: 0.4, boost: true })])));
     sim.boostPads.pads[5].active = false;
     const buffer = encodeSnapshot(sim, { matchId: 7, sequence: 9, leadOf: () => 3 });
@@ -68,12 +68,12 @@ async function match(net, { teamSize = 1, seconds = 20, controls, onFrame, mutat
   const up = pipe(), down = pipe();
   const host = new MatchHost({ RAPIER, roomCode: 'K7M2', teamSize, mutator, random: seeded(3), now: () => now });
   const local = { send() {} };
-  host.join(local, 'Kurucu', { local: true, car: 'spor-siyah' });
+  host.join(local, 'Kurucu', { local: true, car: 'poyraz-siyah' });
   const link = { send() {}, sendFast(b) { down.send(b.slice(0)); return true; } };
-  host.handlePacket(link, { type: 'join', name: 'Misafir', version: PROTOCOL_VERSION, car: 'kas-turkuaz' });
+  host.handlePacket(link, { type: 'join', name: 'Misafir', version: PROTOCOL_VERSION, car: 'kartal-kirmizi' });
   if (!host.sim) host.startMatch();
   const seats = seatList(teamSize), myId = host.playerFor(link).id;
-  const guest = new GuestWorld({ RAPIER, mutator: host.mutator, seats, myId, carOf: (id) => (id === myId ? 'kas-turkuaz' : id === 'blue-1' ? 'spor-siyah' : botCar(id)) });
+  const guest = new GuestWorld({ RAPIER, mutator: host.mutator, seats, myId, carOf: (id) => (id === myId ? 'kartal-kirmizi' : id === 'blue-1' ? 'poyraz-siyah' : botCar(id)) });
   let acc = 0, hostAt = 0, guestAt = 5, last = 0;
   const truth = new Map();
   for (now = 0; now < seconds * 1000; now++) {

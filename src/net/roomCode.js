@@ -10,7 +10,7 @@ export const ROOM_CODE_LENGTH = 4;
 /** Shared PeerJS namespace prefix: keeps our rooms apart from other apps on the public broker. */
 export const PEER_ID_PREFIX = 'rocket-arena-3d-';
 /** Bumped whenever host and guest stop understanding each other's messages. */
-export const PROTOCOL_VERSION = 6; // 6: binary snapshots on a fast channel, guests predict their own car
+export const PROTOCOL_VERSION = 8; // 8: demolitions; 7: new cars (both sides need the same hitboxes); 6: binary snapshots, guests predict their own car
 
 export function generateRoomCode(random = Math.random) {
   for (;;) {

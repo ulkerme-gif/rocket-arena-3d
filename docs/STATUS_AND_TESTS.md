@@ -1,4 +1,18 @@
-# ROCKET ARENA 3D — STATUS & TEST REPORT (2026-12-24)
+# ROCKET ARENA 3D — STATUS & TEST REPORT (2026-12-25)
+
+## Patlatma ve yeniden doğma (2026-12-25, üçüncü yama)
+- Süpersonik araba (≥ 22 m/s) burnuyla rakibe çarpınca rakip patlar: ateş, kıvılcım, arabanın kendi renginde uçan parçalar. 3 sn sonra kendi sahasının arka köşelerinden birinde, boş bir yerde, 33 boost'la döner. Çarpan araba hızını korur. Kafa kafaya ikisi de patlar. Takım arkadaşı, yavaş çarpma ve yandan sürtme patlatmaz.
+- Ekranda: çarpana `PATLATTIN!`, patlayana `PATLADIN! 3·2·1`; kamera patlama yerinde kalır, dönünce arabaya geçer. Gol sonrası başlangıçta herkes sahadadır.
+- Online: kararı kurucu verir (`src/game/DemolitionSystem.js`). Misafir kendi çarpmasını aynı kuralla kendi tabletinde hesaplar, patlamayı beklemeden görür. Ayarlar: `physics.demolition`.
+- `PROTOCOL_VERSION` 8: bütün tabletler sayfayı yenilemeli.
+- Testler: `demolition` (altı araba, sınır durumları, kafa kafaya, doğma yerleri, botlar, efekt, 5 ve 60 ms gecikmeli online'da tek ve aynı anda patlama).
+
+## Yeni arabalar (2026-12-25, üçüncü yama)
+- Low-poly paketteki 22 araba kaldırıldı. Yerine bu oyun için sıfırdan tasarlanan 5 araba geldi, dörder renk: **KARTAL**, **POYRAZ**, **PARS**, **LODOS**, **MANDA**. Tasarımlar özgündür, başka bir oyundan alınmamıştır. Gizli muz araba duruyor.
+- Gerçekçi görünüm: yumuşak gövde yüzeyleri, metalik boya, koyu cam, yanan farlar / stoplar, jant + disk + kaliper, kapı ve kaput çizgileri, dokuya işlenmiş gölgeler. Boost alevi her arabanın kendi roket ağzından çıkar (POYRAZ'da iki alev).
+- Yük: araba başına ~10 bin üçgen, tek malzeme. `cars.glb` 1,87 → 1,21 MB. Tekerlekler ayrıca gölge çizmediği için 3v3'te çizim çağrısı ~86 → ~65; yazılımsal çizicide kare süresi önceki sürümden %5-8 uzun.
+- Çarpışma kutusu ve tekerlekler yine modelden ölçülür. Tablette kayıtlı eski araba seçimi KARTAL'a döner.
+- Testler: `cars` (5 tasarım × 4 renk, üçgen / çizim çağrısı bütçesi, ortak model ve doku, roket ağzı konumları, eski kimlikler), `flight` (beş arabada da öne / arkaya / yana takla tam dönüp tekerlek üstüne iner).
 
 ## Akıcı online + hafif grafik yolu (2026-12-24, ikinci yama)
 - **Misafirin arabası anında tepki verir.** Misafir tablet maçın kendi kopyasını çalıştırır (`src/online/GuestWorld.js`): kendi arabası ve top, kurucuyla aynı fizikle, girdinin yol süresi kadar ileride. Girdiler ait oldukları simülasyon adımıyla etiketlenir, kurucu tam o adımda uygular; iki dünya normalde aynıdır. Farklılık olursa kurucunun durumuna geri sarılır, girdiler yeniden oynatılır, görüntü ~0,1 sn'de kayarak düzelir.

@@ -11,7 +11,7 @@ const REST_SUSPENSION = restSuspension(CONFIG.physics);
  */
 export function makeStaticCar({ id, team, position = { x: 0, y: 0, z: 0 }, quaternion = { x: 0, y: 0, z: 0, w: 1 }, velocity = { x: 0, y: 0, z: 0 } }) {
   const car = {
-    id, team,
+    id, team, demolished: false,
     position: new THREE.Vector3(position.x, position.y, position.z),
     quaternion: new THREE.Quaternion(quaternion.x, quaternion.y, quaternion.z, quaternion.w),
     velocity: new THREE.Vector3(velocity.x, velocity.y, velocity.z),

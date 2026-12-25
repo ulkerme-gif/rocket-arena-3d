@@ -15,8 +15,9 @@ export function buildLayout(arenaConfig, dims, padConfig) {
   boostPads.forEach((p, i) => (p.index = i));
 
   const kickoffSpots = arenaConfig.kickoffSpots.map(([fx, fz]) => ({ x: fx * a * 0.97, z: fz * b * 0.97 }));
+  const respawnSpots = arenaConfig.respawnSpots.map(([fx, fz]) => ({ x: fx * a * 0.97, z: fz * b * 0.97 }));
   const trainingSpawn = { ...arenaConfig.trainingSpawn };
-  return { boostPads, kickoffSpots, trainingSpawn, floorFlat: { x: a - Rf, z: b - Rf, cornerRadius: Rc - Rf } };
+  return { boostPads, kickoffSpots, respawnSpots, trainingSpawn, floorFlat: { x: a - Rf, z: b - Rf, cornerRadius: Rc - Rf } };
 }
 
 /** Heading (rotation about +Y) that points a car's forward (-Z) from `from` towards `to`. */

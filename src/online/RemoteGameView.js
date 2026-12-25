@@ -7,7 +7,7 @@ import { TEAM_COLORS } from '../visuals/ArenaView.js';
 import { computeArenaDims } from '../arena/ArenaGeometry.js';
 import { makeStaticCar } from '../visuals/staticCar.js';
 import { CONFIG } from '../config/index.js';
-import { botCar } from '../visuals/cars.js';
+import { botCar, carInfo } from '../visuals/cars.js';
 import { disposeTree } from '../visuals/carModels.js';
 import { SnapshotTimeline } from './SnapshotTimeline.js';
 
@@ -68,6 +68,14 @@ export class RemoteGameView {
   /** Boost for the gauge: your own running value instead of the last one the host reported. */
   get localBoost() { return this.world?.tick != null ? this.world.me.boost : null; }
 
+  /** Hides a car that blew up (with the explosion) and shows it again when it is back. */
+  _presence(id, car, gone) {
+    if (!!car.demolished === gone) return;
+    car.demolished = gone;
+    if (gone) this.effects.demolition(car.position, car.velocity, TEAM_COLORS[car.team], carInfo(this.views.get(id).carId).paint);
+    else this._back = id;
+  }
+
   _ownEvent(type, e) {
     if (type === 'ballHit') { if (e.relativeSpeed > 4) this.effects.sparks(this.ballPosition, e.relativeSpeed); return; }
     if (type === 'jump' || type === 'doubleJump' || type === 'dodge' || type === 'flipReset') this.effects.puff(this.world.me, type === 'flipReset' ? 1.8 : 1);
@@ -108,7 +116,9 @@ export class RemoteGameView {
     for (const to of frame.b.cars) {
       const car = this.cars.get(to.id);
       if (!car) continue;
-      const from = frame.a.cars.find(c => c.id === to.id) || to;
+      let from = frame.a.cars.find(c => c.id === to.id) || to;
+      if (from.demolished !== to.demolished) from = to; // never slide between the wreck and the new place
+      this._presence(to.id, car, !!to.demolished);
       car.position.set(
         from.position.x + (to.position.x - from.position.x) * f + to.velocity.x * ahead,
         from.position.y + (to.position.y - from.position.y) * f + to.velocity.y * ahead,
@@ -126,6 +136,7 @@ export class RemoteGameView {
       car.state.onGround = to.onGround;
       car.state.isBoosting = to.isBoosting;
       car.state.isSupersonic = to.isSupersonic;
+      if (this._back === to.id) { this._back = null; this.effects.respawn(car.position, TEAM_COLORS[car.team]); }
       const forwardSpeed = car.velocity.dot(car.forward);
       for (const wheel of car.wheels) {
         wheel.spin = (wheel.spin + (dt * forwardSpeed) / CONFIG.physics.car.wheels.radius) % (Math.PI * 2);
@@ -160,6 +171,7 @@ export class RemoteGameView {
     if (w.tick === null) return;
     for (const [id, car] of this.cars) {
       const info = w.latest.cars.find((c) => c.id === id);
+      this._presence(id, car, id === this.localPlayerId ? w.me.demolished : w.ghosts.get(id).demolished);
       if (id === this.localPlayerId) {
         const me = w.me;
         w.myPose(car.position, car.quaternion);
@@ -181,6 +193,7 @@ export class RemoteGameView {
         });
       }
       car.forward.set(0, 0, -1).applyQuaternion(car.quaternion);
+      if (this._back === id) { this._back = null; this.effects.respawn(car.position, TEAM_COLORS[car.team]); }
       const view = this.views.get(id);
       view.update(1, dt);
       this.effects.car(dt, view, TEAM_COLORS[car.team], this.renderer.camera);

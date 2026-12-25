@@ -32,17 +32,20 @@ const parse = (url) => new Promise((res, rej) => {
 const loadAll = () => (loaded ??= Promise.all([GLB, BANANA].map(parse)).then((all) => all.reduce((n, gltf) => n + registerCarModels(gltf), 0)));
 const BALL_DIAMETER = CONFIG.physics.ball.radius * 2;
 
-test('car choice: 23 cars (pack + banana), only known ids, persisted, bots get the same car on every tablet', () => {
-  assert.equal(CARS.length, 23);
-  assert.equal(new Set(CARS.map((c) => c.id)).size, 23);
+test('car choice: 21 cars (5 designs x 4 paints + banana), only known ids, persisted, bots get the same car on every tablet', () => {
+  assert.equal(CARS.length, 21);
+  assert.equal(new Set(CARS.map((c) => c.id)).size, 21);
+  assert.equal(new Set(CARS.map((c) => c.thumb)).size, 21, 'every car has its own picture');
+  assert.equal(new Set(CARS.map((c) => c.node)).size, 6);
   assert.equal(CARS[0].id, 'muz', 'the banana car is first in the garage');
-  assert.equal(cleanCar('pikap-sari'), 'pikap-sari');
-  for (const junk of [null, undefined, '', 'gtr', 'porsche', 42, {}, '__proto__']) assert.equal(cleanCar(junk), DEFAULT_CAR);
+  assert.equal(cleanCar('manda-sari'), 'manda-sari');
+  // Cars of older versions still saved on a tablet fall back to the default car.
+  for (const junk of [null, undefined, '', 'gtr', 'kas-turkuaz', 'pikap-sari', 42, {}, '__proto__']) assert.equal(cleanCar(junk), DEFAULT_CAR);
   const store = new Map();
   const storage = { getItem: (k) => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) };
   assert.equal(loadCar(storage), DEFAULT_CAR);
-  saveCar('arazi-beyaz', storage);
-  assert.equal(loadCar(storage), 'arazi-beyaz');
+  saveCar('pars-kum', storage);
+  assert.equal(loadCar(storage), 'pars-kum');
   assert.equal(botCar('orange-2'), botCar('orange-2'));
   assert.ok(new Set(['blue-1', 'blue-2', 'blue-3', 'orange-1', 'orange-2', 'orange-3'].map(botCar)).size > 1);
 });
@@ -59,7 +62,7 @@ test('size against the ball: every car is close to the ball in length and clearl
 });
 
 test('model files: small, every car has a body + four wheels touching the ground where the physics has them', async () => {
-  assert.ok(statSync(GLB).size < 2.5e6, 'cars.glb stays small');
+  assert.ok(statSync(GLB).size < 1.6e6, 'cars.glb stays small');
   assert.ok(statSync(BANANA).size < 1.2e6, 'banana.glb stays small');
   assert.equal(await loadAll(), CARS.length);
   for (const car of CARS) {
@@ -79,8 +82,32 @@ test('model files: small, every car has a body + four wheels touching the ground
   }
 });
 
+test('five designs: triangle and draw call budget, paint jobs share meshes and textures, flames sit on the nozzles', async () => {
+  await loadAll();
+  for (const car of CARS.filter((c) => c.paint)) {
+    const model = carModel(car.id), meshes = [];
+    for (const root of [model.body, ...model.wheels.map((w) => w.part)]) root.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    assert.equal(meshes.length, 5, `${car.id}: body + four wheels, one draw call each`);
+    assert.equal(new Set(meshes.map((o) => o.material)).size, 1, `${car.id}: one material`);
+    const triangles = meshes.reduce((n, o) => n + o.geometry.index.count / 3, 0);
+    assert.ok(triangles < 11000, `${car.id}: ${triangles} triangles`);
+    assert.equal(meshes[0].material.userData.paint.carMain.value.getHexString(), new THREE.Color(car.paint.main).getHexString());
+    const hb = car.shape.hitbox;
+    for (const n of car.nozzles) assert.ok(n.z > hb.halfLength - 0.12 && n.z < hb.halfLength + 0.03 && n.y + n.r < hb.top && n.y - n.r > hb.bottom, `${car.id}: nozzle at the tail`);
+  }
+  const a = carModel('kartal-kirmizi'), b = carModel('kartal-gece');
+  assert.equal(a.body.geometry, b.body.geometry);
+  assert.notEqual(a.body.material, b.body.material);
+  assert.equal(a.body.material.map, b.body.material.map);
+  const view = new CarView(makeStaticCar({ id: 'f', team: 'blue' }), new THREE.Group(), 'poyraz-beyaz');
+  assert.equal(view.flame.children.length, 2, 'two rockets, two flames');
+  assert.ok(Math.abs(view.nozzleLocal.x) < 1e-9, 'the trail starts between them');
+  view.setCar('kartal-inci');
+  assert.equal(view.flame.children.length, 1);
+});
+
 test('per-car physics: each car rests on its own wheels at its own height, hitbox matches the model', async () => {
-  for (const id of ['sedan-sari', 'arazi-beyaz', 'pikap-sari', 'muz']) {
+  for (const id of ['kartal-kirmizi', 'poyraz-beyaz', 'pars-kum', 'lodos-bordo', 'manda-yesil', 'muz']) {
     const sim = await createSim({ players: [{ id: 'player', team: 'blue', kind: 'human', car: id }] });
     sim.ball.setEnabled(false);
     const car = sim.cars[0];
@@ -94,20 +121,20 @@ test('per-car physics: each car rests on its own wheels at its own height, hitbo
     sim.dispose();
   }
   assert.equal(carPhysicsConfig(CONFIG.physics, 'nope'), CONFIG.physics, 'unknown car keeps the base shape');
-  assert.ok(Math.abs(CarController.restHeight(carPhysicsConfig(CONFIG.physics, 'cip-sari')) - restHeightOf('cip-sari')) < 1e-9);
+  assert.ok(Math.abs(CarController.restHeight(carPhysicsConfig(CONFIG.physics, 'manda-sari')) - restHeightOf('manda-sari')) < 1e-9);
 });
 
 test('a guest taking over a bot mid-match gets their own car\'s hitbox; a leaver\'s seat goes back to the bot\'s car', async () => {
   const RAPIER = await initRapier();
   const match = new MatchHost({ RAPIER, roomCode: 'K7M2', teamSize: 2 });
-  match.join({ send() {} }, 'Kurucu', { local: true, car: 'sedan-sari' });
+  match.join({ send() {} }, 'Kurucu', { local: true, car: 'kartal-gece' });
   match.handlePacket(match.players[0].handle, { type: 'start' });
-  assert.equal(match.sim.carById.get('blue-1').cfg.hitbox.halfLength, carShape('sedan-sari').hitbox.halfLength);
+  assert.equal(match.sim.carById.get('blue-1').cfg.hitbox.halfLength, carShape('kartal-gece').hitbox.halfLength);
   const guest = { send() {} };
-  match.handlePacket(guest, { type: 'join', name: 'Misafir', version: PROTOCOL_VERSION, car: 'arazi-beyaz' });
+  match.handlePacket(guest, { type: 'join', name: 'Misafir', version: PROTOCOL_VERSION, car: 'pars-kum' });
   const seat = match.playerFor(guest).id;
   const car = match.sim.carById.get(seat);
-  assert.equal(car.cfg.hitbox.top ?? car.cfg.hitbox.halfHeight, carPhysicsConfig(CONFIG.physics, 'arazi-beyaz').car.hitbox.halfHeight);
+  assert.equal(car.cfg.hitbox.top ?? car.cfg.hitbox.halfHeight, carPhysicsConfig(CONFIG.physics, 'pars-kum').car.hitbox.halfHeight);
   for (let i = 0; i < 240; i++) match.step();
   assert.ok(Number.isFinite(car.position.y) && car.position.y > 0.2, 'stands normally after the swap');
   match.leave(guest);
@@ -118,7 +145,7 @@ test('a guest taking over a bot mid-match gets their own car\'s hitbox; a leaver
 test('CarView: model sits on the physics box, wheels touch the ground, team glow, placeholder when not loaded', async () => {
   await loadAll();
   const parent = new THREE.Group();
-  const id = 'arazi-turuncu';
+  const id = 'pars-zeytin';
   const car = makeStaticCar({ id: 'x', team: 'orange', position: { x: 0, y: restHeightOf(id), z: 0 } });
   const view = new CarView(car, parent, id);
   view.update(1);
@@ -131,7 +158,7 @@ test('CarView: model sits on the physics box, wheels touch the ground, team glow
   car.wheels[0].steer = 0.3; car.wheels[0].spin = 1; view.update(1);
   assert.equal(view.wheelViews[0].steer.rotation.y, -0.3);
   assert.equal(view.wheelViews[0].spin.rotation.x, -1);
-  view.setCar('sedan-lacivert');
+  view.setCar('lodos-lacivert');
   disposeTree(parent);
   let alive = true;
   carModel(id).body.traverse((o) => { if (o.isMesh && !o.geometry.userData.shared) alive = false; });
@@ -142,7 +169,7 @@ test('CarView: model sits on the physics box, wheels touch the ground, team glow
   assert.equal(lonely.wheelViews.length, 4);
 });
 
-test('garage markup: car grid with pictures; the old cars and the paint editor are gone', () => {
+test('garage markup: car grid with pictures; the old paint editor is gone', () => {
   const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
   for (const gone of ['garage-art', 'garage-base', 'garage-pattern', 'KAPLAMA']) assert.doesNotMatch(html, new RegExp(gone));
   for (const idName of ['garage-cars', 'garage-save', 'garage-cancel']) assert.match(html, new RegExp(`id="${idName}"`));

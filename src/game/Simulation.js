@@ -8,6 +8,7 @@ import { buildArenaGeometry, isInsideArena } from '../arena/ArenaGeometry.js';
 import { ArenaPhysics } from '../arena/ArenaPhysics.js';
 import { buildLayout, headingTowards } from '../arena/layout.js';
 import { BoostPadSystem } from './BoostPadSystem.js';
+import { DemolitionSystem } from './DemolitionSystem.js';
 import { GameRules } from './GameRules.js';
 import { MODE, TEAM } from './constants.js';
 import { configForMutator, MUTATOR, normalizeMutator } from './mutators.js';
@@ -59,6 +60,7 @@ export class Simulation {
     this.carById = new Map(this.cars.map((c) => [c.id, c]));
 
     this.ballHits = new BallHitSystem(config.physics, this.physics);
+    this.demolitions = new DemolitionSystem(config.physics, this.physics);
     this.boostPads = new BoostPadSystem(this.layout.boostPads, config.physics.boostPads, config.physics.boost);
     this.boostPads.onPickup = (pad, car) => this.events.emit('boostPickup', { padIndex: pad.index, big: pad.big, carId: car.id });
     this.rules = new GameRules(this, config.rules, this.events);
@@ -101,6 +103,7 @@ export class Simulation {
     this.tick++;
     this.time += dt;
     this.rules.preTick(dt);
+    this._respawnCars(dt);
     const enabled = this.rules.controlsEnabled();
 
     let snapshot = null;
@@ -119,13 +122,16 @@ export class Simulation {
     this.ball.capturePrevious();
     for (const car of this.cars) car.capturePrevious();
 
-    for (const car of this.cars) car.preStep(dt);
-    this.ballHits.capturePreStep(this.cars, this.ball);
+    const live = this.cars.filter((car) => !car.demolished);
+    for (const car of live) car.preStep(dt);
+    this.ballHits.capturePreStep(live, this.ball);
+    this.demolitions.capturePreStep(live);
     this.physics.step();
+    this._demolish(this.demolitions.detect(live, live));
     this.ball.postStep(dt);
-    for (const car of this.cars) car.postStep(dt);
+    for (const car of live) if (!car.demolished) car.postStep(dt);
 
-    const touches = this.ballHits.update(this.cars, this.ball, this.time);
+    const touches = this.ballHits.update(live.filter((car) => !car.demolished), this.ball, this.time);
     this.lastTouches = touches;
     for (const t of touches) {
       this.rules.onTouch(t);
@@ -139,9 +145,47 @@ export class Simulation {
       }
     }
 
-    this.boostPads.update(dt, this.cars);
+    this.boostPads.update(dt, live.filter((car) => !car.demolished));
     this.rules.postTick(dt);
     this._safetyChecks();
+  }
+
+  /** hits: every ram of this tick, collected first so that two cars meeting head-on both explode. */
+  _demolish(hits) {
+    if (!hits.length) return;
+    const victims = new Set(hits.map((h) => h.victim));
+    for (const h of hits) if (!victims.has(h.attacker)) DemolitionSystem.driveThrough(h);
+    for (const { attacker, victim } of hits) {
+      if (victim.demolished) continue; // rammed by two cars at once
+      const v = this.demolitions.past.get(victim.id)?.[0]?.v ?? { x: 0, y: 0, z: 0 };
+      victim.demolish(this.config.physics.demolition.respawnDelay);
+      this.ballHits.forget(victim.id);
+      this.events.emit('demolish', { carId: victim.id, team: victim.team, byId: attacker.id, byTeam: attacker.team, position: v3(victim.position), velocity: v });
+    }
+    for (const victim of victims) this.demolitions.forget(victim.id);
+  }
+
+  _respawnCars(dt) {
+    for (const car of this.cars) {
+      if (!car.demolished) continue;
+      car.respawnTimer -= dt;
+      if (car.respawnTimer > 0) continue;
+      const pos = this._respawnSpot(car);
+      car.reset(pos, headingTowards(pos, { x: pos.x * 0.4, z: 0 }), this.config.physics.boost.startAmount);
+      this.bots.get(car.id)?.reset?.();
+      this.events.emit('respawn', { carId: car.id, team: car.team, position: v3(car.position) });
+    }
+  }
+
+  /** A random free spot in the car's own back corners. */
+  _respawnSpot(car) {
+    const sign = car.team === TEAM.BLUE ? 1 : -1;
+    const spots = this.layout.respawnSpots.map((s) => ({ x: s.x * sign, z: s.z * sign }));
+    const gap = (s) => Math.min(...[...this.cars.filter((c) => c !== car && !c.demolished), ...(this.ball.enabled ? [this.ball] : [])]
+      .map((o) => Math.hypot(o.position.x - s.x, o.position.y, o.position.z - s.z)), 100);
+    const free = spots.filter((s) => gap(s) > 3.5);
+    if (free.length) return free[Math.floor(this.random() * free.length) % free.length];
+    return spots.sort((p, q) => gap(q) - gap(p))[0];
   }
 
   /** Last-resort recovery if a body ever escapes the arena (should not happen). */
@@ -154,6 +198,7 @@ export class Simulation {
       this.events.emit('warning', { type: 'ballOutOfBounds' });
     }
     for (const car of this.cars) {
+      if (car.demolished) continue;
       const p = car.position;
       if (!isInsideArena(this.dims, p.x, p.y, p.z, m) || !Number.isFinite(p.x + p.y + p.z)) {
         console.warn('[Simulation] car escaped the arena, resetting', car.id, v3(p));
@@ -182,6 +227,7 @@ export class Simulation {
       const pos = { x: s.x * sign, z: s.z * sign };
       car.reset(pos, headingTowards(pos, { x: 0, z: 0 }), this.config.physics.boost.startAmount);
     }
+    this.demolitions.reset();
     this.resetBall();
     this.boostPads.reset();
     for (const bot of this.bots.values()) bot.reset?.();
@@ -258,6 +304,7 @@ export class Simulation {
         isBoosting: c.state.isBoosting,
         isSupersonic: c.state.isSupersonic,
         onRoofOrSide: c.state.onRoofOrSide,
+        demolished: c.demolished,
       })),
       boostPads: this.boostPads.pads.map((p) => ({ index: p.index, position: { x: p.x, y: 0, z: p.z }, big: p.big, active: p.active, timer: p.timer })),
     };

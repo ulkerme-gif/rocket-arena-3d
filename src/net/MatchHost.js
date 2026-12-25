@@ -212,6 +212,7 @@ export class MatchHost {
     for (const s of this.seats) if (!humanSeats.has(s.id)) this._attachBot(s);
     this.eventOff = [
       this.sim.events.on('goal', (e) => this.broadcast({ type: 'goal', goal: { team: e.team, scorerId: e.scorerId, ownGoal: e.ownGoal, score: e.score } })),
+      this.sim.events.on('demolish', (e) => this.broadcast({ type: 'demolish', carId: e.carId, byId: e.byId })),
       this.sim.events.on('matchEnd', (e) => this.broadcast({ type: 'matchEnd', result: { winner: e.winner, score: e.score, overtime: e.overtime } })),
     ];
     this.sim.start();

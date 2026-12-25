@@ -1,7 +1,7 @@
 /**
- * The cars a player can drive (src/game/carCatalog.js, built from the low-poly car pack).
- * Every car has its own hitbox and wheels measured from its model; engine, boost and
- * handling are shared. The original paint is kept; a team-coloured glow shows the team.
+ * The cars a player can drive (src/game/carCatalog.js).
+ * Every design has its own hitbox and wheels measured from its model; engine, boost and
+ * handling are shared. Every paint job keeps its colours; a team-coloured glow shows the team.
  */
 import { CAR_LIST, THUMB } from '../game/carCatalog.js';
 import { isUnlocked } from '../game/unlocks.js';
@@ -9,7 +9,7 @@ import { isUnlocked } from '../game/unlocks.js';
 export const CAR_KEY = 'rocket-arena-car';
 export const CARS = CAR_LIST;
 export { THUMB };
-export const DEFAULT_CAR = 'kas-turkuaz';
+export const DEFAULT_CAR = 'kartal-kirmizi';
 
 /** Accepts anything (storage, network) and returns a known car id. */
 export function cleanCar(value) {

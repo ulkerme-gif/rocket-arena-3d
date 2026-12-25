@@ -93,6 +93,8 @@ export class CarController {
     this.prevPosition = new Vector3();
     this.prevQuaternion = new Quaternion();
     this.controls = { ...NEUTRAL_CONTROLS };
+    this.demolished = false;  // blown up: no body, no controls, waiting to come back
+    this.respawnTimer = 0;    // s left until then (counted by the Simulation)
     this.state = this._freshState();
     this.boost = this.boostCfg.startAmount;
     this.reset(spawn, heading);
@@ -135,7 +137,9 @@ export class CarController {
   setShape(physicsConfig) {
     const before = CarController.restHeight({ car: this.cfg, world: { gravity: -this.gravity } });
     this.cfg = physicsConfig.car;
+    if (this.demolished) this.body.setEnabled(true); // the new collider must learn that its body is switched off
     this._buildCollider();
+    if (this.demolished) this.body.setEnabled(false);
     const W = this.cfg.wheels;
     for (const wh of this.wheels) {
       const p = wh.front ? W.front : W.rear;
@@ -681,8 +685,29 @@ export class CarController {
     this.boost = Math.min(this.boostCfg.max, this.boost + amount);
   }
 
-  /** Respawn (kickoff, training reset). Never used for driving. */
+  /** Blown up: the car leaves the field where it is until reset() brings it back. */
+  demolish(respawnDelay = 0) {
+    this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
+    this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
+    this._readBody();
+    this.snapInterpolation();
+    this.state = this._freshState();
+    Object.assign(this.controls, NEUTRAL_CONTROLS);
+    this.boost = 0;
+    this.respawnTimer = respawnDelay;
+    this._setDemolished(true);
+  }
+
+  _setDemolished(on) {
+    if (this.demolished === on) return;
+    this.demolished = on;
+    this.body.setEnabled(!on);
+  }
+
+  /** Respawn (kickoff, after an explosion, training reset). Never used for driving. */
   reset(spawn, heading = 0, boost = this.boostCfg.startAmount) {
+    this._setDemolished(false);
+    this.respawnTimer = 0;
     const y = spawn.y ?? CarController.restHeight({ car: this.cfg, world: { gravity: -this.gravity } });
     this.body.setTranslation({ x: spawn.x, y, z: spawn.z }, true);
     this.body.setRotation({ x: 0, y: Math.sin(heading / 2), z: 0, w: Math.cos(heading / 2) }, true);
@@ -705,13 +730,14 @@ export class CarController {
     return {
       position: this.position.clone(), quaternion: this.quaternion.clone(),
       velocity: this.velocity.clone(), angularVelocity: this.angularVelocity.clone(),
-      boost: this.boost,
+      boost: this.boost, demolished: this.demolished,
       state: { ...s, groundNormal: s.groundNormal.clone(), bodySurfaceNormal: s.bodySurfaceNormal.clone(), autoFlipTarget: s.autoFlipTarget.clone() },
     };
   }
 
   load(saved) {
     const { position: p, quaternion: q, velocity: v, angularVelocity: w, state: s } = saved;
+    this._setDemolished(!!saved.demolished);
     this.body.setTranslation({ x: p.x, y: p.y, z: p.z }, true);
     this.body.setRotation({ x: q.x, y: q.y, z: q.z, w: q.w }, true);
     this.body.setLinvel({ x: v.x, y: v.y, z: v.z }, true);

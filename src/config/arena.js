@@ -35,5 +35,7 @@ export const ARENA = {
   // Kickoff spots for BLUE in RL-normalized coords (x / 4096, z / 5120).
   // Orange uses the point-mirrored spot.
   kickoffSpots: [[-0.5, 0.5], [0.5, 0.5], [-0.0625, 0.75], [0.0625, 0.75], [0, 0.88]],
+  // Where BLUE cars come back after an explosion (same coordinates): both back corners of the own half.
+  respawnSpots: [[-0.5625, 0.9], [0.5625, 0.9], [-0.656, 0.9], [0.656, 0.9]],
   trainingSpawn: { x: 0, z: 12 },
 };

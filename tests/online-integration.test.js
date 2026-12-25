@@ -260,12 +260,12 @@ test('garbage packets and floods are ignored without crashing the host', async (
 test('car choices travel with the join and reach everyone through the roster; junk becomes the default car', async () => {
   const { match, host } = await hostedRoom(2);
   const porsche = handle('porsche');
-  match.handlePacket(porsche, { type: 'join', name: 'Porsche', version: PROTOCOL_VERSION, car: 'pikap-sari' });
+  match.handlePacket(porsche, { type: 'join', name: 'Porsche', version: PROTOCOL_VERSION, car: 'manda-sari' });
   const sneaky = handle('sneaky');
   match.handlePacket(sneaky, { type: 'join', name: 'X', version: PROTOCOL_VERSION, car: { evil: 'x'.repeat(5000) } });
   const seats = host.last('roster').seats;
   const bySeat = Object.fromEntries(seats.map((s) => [s.seat, s]));
-  assert.equal(bySeat['orange-1'].car, 'pikap-sari');
+  assert.equal(bySeat['orange-1'].car, 'manda-sari');
   assert.equal(bySeat['blue-2'].car, DEFAULT_CAR, 'an invalid choice falls back to the default car');
   assert.equal(bySeat['blue-1'].car, DEFAULT_CAR, 'host without a stored choice drives the default car');
   assert.equal(bySeat['orange-2'].car, null, 'bot seats carry no choice (every tablet picks the same car by seat)');

@@ -70,7 +70,7 @@ export function encodeSnapshot(sim, { matchId = 0, sequence = 0, leadOf = () => 
     w.vec(car.angularVelocity, ANG);
     w.u16(car.boost * 100);
     w.u8(bits(s.onGround, s.isBoosting, s.isSupersonic, s.prevJump, s.isJumping, s.hasJumped, s.hasDoubleJumped, s.hasFlipped));
-    w.u8(bits(s.isFlipping, s.autoFlip, car.controls.handbrake));
+    w.u8(bits(s.isFlipping, s.autoFlip, car.controls.handbrake, car.demolished));
     w.u8(s.jumpTime * 250);
     w.u8(s.airTimeSinceJump * 100);
     w.u8(s.flipTime * 100);
@@ -120,6 +120,7 @@ export function decodeSnapshot(buffer, seats, ballRadius) {
       flipFwd: r.i8() / 127, flipSide: r.i8() / 127, handbrake: r.u8() / 255,
     };
     c.autoFlip = !!(b & 2);
+    c.demolished = !!(b & 8);
     c.steer = r.i8() / 127;
     c.throttle = r.i8() / 127;
     c.lead = r.i8();

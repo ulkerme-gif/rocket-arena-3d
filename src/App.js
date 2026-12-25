@@ -19,7 +19,7 @@ import { botCar, loadCar, saveCar } from './visuals/cars.js';
 import { disposeTree } from './visuals/carModels.js';
 import { Garage } from './ui/Garage.js';
 import { setBoostGauge } from './ui/boostGauge.js';
-import { setText } from './ui/dom.js';
+import { demolishedText, setText } from './ui/dom.js';
 
 const el = (id) => document.getElementById(id);
 const show = (id, visible) => el(id).classList.toggle('hidden', !visible);
@@ -197,6 +197,8 @@ export class App {
       this.sim.events.on('goal', (e) => this._announce(`${e.team === TEAM.BLUE ? 'MAVİ' : 'TURUNCU'} GOL!`, 2500)),
       this.sim.events.on('matchEnd', () => this._finishMatch()),
       this.sim.events.on('kickoff', () => this.camera.snap()),
+      this.sim.events.on('demolish', (e) => e.byId === 'player' && e.carId !== 'player' && this._announce('PATLATTIN!', 1200)),
+      this.sim.events.on('respawn', (e) => e.carId === 'player' && this.camera.snap()),
       this.sim.events.on('warning', (e) => console.warn('[Arena]', e)),
     );
     this.renderer.prepare();
@@ -411,7 +413,9 @@ export class App {
       setText(el('center-message'), Math.max(1, Math.ceil(r.countdown)));
       show('center-message', true);
     } else if (!this.paused && !this.matchEnded && performance.now() > this.messageExpires) {
-      show('center-message', false);
+      const me = this.sim.carById.get('player');
+      if (me?.demolished) setText(el('center-message'), demolishedText(me.respawnTimer));
+      show('center-message', !!me?.demolished);
     }
     show('debug-panel', this.showDebug);
     if (this.showDebug) {

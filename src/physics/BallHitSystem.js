@@ -131,6 +131,14 @@ export class BallHitSystem {
     this._prevPreCars = new Map(s.prevPreCars.map(([id, v]) => [id, v.clone()]));
   }
 
+  /** A car that left the field: its next touch is a new one. */
+  forget(carId) {
+    this.contacts.delete(carId);
+    this.pending = this.pending.filter((p) => p.car.id !== carId);
+    this._preCars.delete(carId);
+    this._prevPreCars.delete(carId);
+  }
+
   reset() {
     this.contacts.clear();
     this.pending.length = 0;

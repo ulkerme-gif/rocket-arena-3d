@@ -4,7 +4,7 @@ import { createSim, steps, C, place } from './helpers.js';
 
 // Reference numbers: RocketSim (measured Rocket League car physics), same inputs, metres and seconds.
 const RAD = Math.PI / 180;
-async function carSim(car = 'kas-turkuaz') {
+async function carSim(car = 'kartal-kirmizi') {
   const sim = await createSim({ players: [{ id: 'player', team: 'blue', kind: 'human', car }] });
   sim.ball.setEnabled(false);
   return { sim, car: sim.cars[0] };
@@ -33,7 +33,7 @@ function turnMeter(car, axis) {
 }
 
 test('front, back and side flips turn all the way round and land on the wheels', async () => {
-  for (const id of ['kas-turkuaz', 'arazi-beyaz']) {
+  for (const id of ['kartal-kirmizi', 'poyraz-beyaz', 'pars-kum', 'lodos-bordo', 'manda-yesil']) {
     for (const [name, dir, axis] of [['front', { pitch: 1 }, 'x'], ['back', { pitch: -1 }, 'x'], ['side', { yaw: 1, steer: 1 }, 'z']]) {
       const { sim, car } = await carSim(id);
       let meter = null, turned = 0;

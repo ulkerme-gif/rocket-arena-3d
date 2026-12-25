@@ -4,7 +4,7 @@ import { BallView } from './BallView.js';
 import { BoostPadView } from './BoostPadView.js';
 import { Effects } from './Effects.js';
 import { TEAM_COLORS } from './ArenaView.js';
-import { botCar } from './cars.js';
+import { botCar, carInfo } from './cars.js';
 import { disposeTree } from './carModels.js';
 
 /**
@@ -30,6 +30,8 @@ export class GameView {
     this._unsubs = [
       ev.on('goal', (e) => this.effects.explosion(e.position, TEAM_COLORS[e.team])),
       ev.on('ballHit', (e) => e.relativeSpeed > 4 && this.effects.sparks(e.position, e.relativeSpeed)),
+      ev.on('demolish', (e) => this.effects.demolition(e.position, e.velocity, TEAM_COLORS[e.team], carInfo(this.carViews.get(e.carId)?.carId).paint)),
+      ev.on('respawn', (e) => this.effects.respawn(e.position, TEAM_COLORS[e.team])),
       ev.on('jump', (e) => this._puff(e.carId, 0.8)),
       ev.on('doubleJump', (e) => this._puff(e.carId, 1.2)),
       ev.on('dodge', (e) => this._puff(e.carId, 1.2)),

@@ -9,3 +9,6 @@ export function setText(element, text) {
   last.set(element, value);
   element.textContent = value;
 }
+
+/** Message on your own screen while your car is gone; seconds: left until it is back. */
+export const demolishedText = (seconds) => `PATLADIN! ${Math.max(1, Math.ceil(seconds))}`;

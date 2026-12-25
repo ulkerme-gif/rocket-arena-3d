@@ -45,7 +45,7 @@ export class BotController {
   update(state, dt) {
     const ctrl = { ...NEUTRAL_CONTROLS };
     const me = state.cars.find((c) => c.id === this.carId);
-    if (!me || state.phase === 'countdown' || state.phase === 'ended' || state.phase === 'idle' || !state.ball.enabled) {
+    if (!me || me.demolished || state.phase === 'countdown' || state.phase === 'ended' || state.phase === 'idle' || !state.ball.enabled) {
       this.maneuver = null;
       this.plan = null;
       return ctrl;
@@ -135,7 +135,7 @@ export class BotController {
    * The current attacker gets a 3 m bonus so roles do not flicker.
    */
   _teamRank(state, ctx) {
-    const mates = state.cars.filter((c) => c.team === this.team);
+    const mates = state.cars.filter((c) => c.team === this.team && !c.demolished);
     if (mates.length < 2) return 0;
     const { bpos } = ctx;
     const score = (c) => Math.hypot(c.position.x - bpos.x, c.position.z - bpos.z)

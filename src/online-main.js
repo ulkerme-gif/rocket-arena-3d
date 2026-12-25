@@ -8,7 +8,7 @@ import { ArenaView } from './visuals/ArenaView.js';
 import { GameView } from './visuals/GameView.js';
 import { CameraRig } from './camera/CameraRig.js';
 import { setBoostGauge } from './ui/boostGauge.js';
-import { setText } from './ui/dom.js';
+import { demolishedText, setText } from './ui/dom.js';
 import { GuestWorld } from './online/GuestWorld.js';
 import { decodeSnapshot } from './net/wire.js';
 import { InputManager } from './input/InputManager.js';
@@ -158,6 +158,18 @@ class OnlineApp {
   roomStatus(text) { el('room-card-status').textContent = text; }
   toast(text, ms = 2300) { el('online-toast').textContent = text; show('online-toast', true); this.toastUntil = performance.now() + ms; }
   hideToast() { show('online-toast', false); this.toastUntil = 0; }
+
+  /** Countdown while your own car is blown up. left: s until it is back (the host knows; guests count themselves). */
+  showDemolished(gone, left = null) {
+    if (!gone) {
+      if (this.goneText) this.hideToast();
+      this.goneText = null; this.goneSince = null;
+      return;
+    }
+    this.goneSince ??= performance.now();
+    const text = demolishedText(left ?? CONFIG.physics.demolition.respawnDelay - (performance.now() - this.goneSince) / 1000);
+    if (text !== this.goneText) { this.goneText = text; this.toast(text, 1500); }
+  }
 
   setLobbySize(value) {
     this.teamSize = normalizeTeamSize(value);
@@ -410,6 +422,8 @@ class OnlineApp {
       if (msg.state) this.applySnapshot(msg.state);
     } else if (msg.type === 'goal') {
       this.toast(`${teamName(msg.goal?.team)} GOL!`);
+    } else if (msg.type === 'demolish') {
+      if (msg.byId === this.myId && msg.carId !== this.myId) this.toast('PATLATTIN!', 1200);
     } else if (msg.type === 'matchEnd') {
       const winner = msg.result?.winner;
       this.input.setGameActive(false); // free the screen for the buttons below
@@ -524,7 +538,8 @@ class OnlineApp {
       this.tagObjects = new Map([...this.gameView.carViews].map(([id, v]) => [id, v.group]));
       this.applyRoster();
       this.renderer.prepare();
-      this.viewOff = sim.events.on('kickoff', () => this.camera.snap());
+      const offs = [sim.events.on('kickoff', () => this.camera.snap()), sim.events.on('respawn', (e) => { if (e.carId === this.myId) this.camera.snap(); })];
+      this.viewOff = () => offs.forEach((off) => off());
       this.camera.snap();
     }
   }
@@ -648,6 +663,7 @@ class OnlineApp {
     if (!this.gameView || !sim || !car) { this.camera.updateOrbit(dt, this.orbitDims, focus.set(0, 1, 0)); return; }
     this.gameView.update(alpha, dt);
     this.showBoost(car.boost);
+    this.showDemolished(car.demolished, car.respawnTimer);
     car.getRenderTransform(alpha, pos, quat);
     vel.copy(car.velocity);
     sim.ball.getRenderTransform(alpha, ball, ballQuat);
@@ -663,6 +679,7 @@ class OnlineApp {
       this.showBoost(this.view.localBoost ?? this.state?.cars.find(c => c.id === this.myId)?.boost);
       const car = this.view.cars.get(this.myId);
       if (car) {
+        this.showDemolished(car.demolished);
         car.getRenderTransform(1, pos, quat);
         vel.copy(car.velocity); ball.copy(this.view.ballPosition);
         this.camera.update(dt, { carPos: pos, carQuat: quat, carVel: vel, grounded: car.state.onGround, ballPos: ball,

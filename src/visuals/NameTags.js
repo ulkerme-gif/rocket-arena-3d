@@ -43,7 +43,7 @@ export class NameTags {
   update(camera, objects, width, height) {
     for (const [id, tag] of this.tags) {
       const obj = objects?.get(id);
-      if (!obj) { if (tag.shown) { tag.el.style.display = 'none'; tag.shown = false; } continue; }
+      if (!obj || !obj.visible) { if (tag.shown) { tag.el.style.display = 'none'; tag.shown = false; } continue; }
       _p.copy(obj.position);
       _p.y += HEIGHT_ABOVE_CAR;
       const distance = _p.distanceTo(camera.position);

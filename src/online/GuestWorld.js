@@ -5,6 +5,7 @@ import { CarController, NEUTRAL_CONTROLS } from '../physics/CarController.js';
 import { Ball } from '../physics/Ball.js';
 import { BallHitSystem } from '../physics/BallHitSystem.js';
 import { GROUPS } from '../physics/collisionGroups.js';
+import { DemolitionSystem } from '../game/DemolitionSystem.js';
 import { buildArenaGeometry } from '../arena/ArenaGeometry.js';
 import { ArenaPhysics } from '../arena/ArenaPhysics.js';
 import { carPhysicsConfig } from '../game/carPhysics.js';
@@ -74,8 +75,11 @@ class Drawn {
 
 /** Another player's car: drawn (and solid) where it should be by now, judging from the last snapshot. */
 class Ghost {
-  constructor(physics, config, id) {
+  constructor(physics, config, id, team) {
     this.id = id;
+    this.team = team;
+    this.demolished = false;
+    this.goneAt = null; // tick on which this tablet saw the car explode, until the host has had its say
     this.physics = physics;
     this.position = new Vector3(); this.quaternion = new Quaternion();
     this.velocity = new Vector3(); this.angularVelocity = new Vector3();
@@ -90,12 +94,21 @@ class Ghost {
 
   setShape(config) {
     const R = this.physics.RAPIER, c = config.car, h = c.hitbox;
+    const gone = this.demolished;
+    this.setDemolished(false);
     this.car = c;
     this.boost = config.boost;
     if (this.collider) this.physics.world.removeCollider(this.collider, false);
     this.collider = this.physics.world.createCollider(R.ColliderDesc.cuboid(h.halfWidth, h.halfHeight, h.halfLength)
       .setMass(c.mass).setFriction(c.friction).setRestitution(0)
       .setRestitutionCombineRule(R.CoefficientCombineRule.Min).setCollisionGroups(GROUPS.car), this.body);
+    this.setDemolished(gone);
+  }
+
+  setDemolished(on) {
+    if (this.demolished === on) return;
+    this.demolished = on;
+    this.body.setEnabled(!on);
   }
 
   /** Places the car where the snapshot says and moves it `seconds` ahead with its own controls. */
@@ -105,6 +118,7 @@ class Ghost {
     this.quaternion.copy(info.quaternion);
     this.velocity.copy(info.velocity);
     this.angularVelocity.copy(info.angularVelocity);
+    if (info.demolished) seconds = 0;
     const steps = Math.ceil(seconds / 0.02);
     const dt = steps ? seconds / steps : 0;
     for (let i = 0; i < steps; i++) this._drive(dt, gravity);
@@ -143,7 +157,7 @@ class Ghost {
   capturePrevious() { this.prevPosition.copy(this.position); this.prevQuaternion.copy(this.quaternion); }
 
   /** One tick on its own course (it is only pushed around inside the physics step, never steered by it). */
-  tick(dt, gravity) { this._drive(dt, gravity); this.write(); }
+  tick(dt, gravity) { if (this.demolished) return; this._drive(dt, gravity); this.write(); }
 }
 
 /**
@@ -175,8 +189,9 @@ export class GuestWorld {
     this.me.ball = this.ball;
     this.me.onEvent = (type, payload) => { if (!this.replaying) this.onEvent?.(type, payload); };
     this.meDrawn = new Drawn(12);
-    this.ghosts = new Map(seats.filter((s) => s.id !== myId).map((s) => [s.id, new Ghost(this.physics, carPhysicsConfig(physics, this.models.get(s.id)), s.id)]));
+    this.ghosts = new Map(seats.filter((s) => s.id !== myId).map((s) => [s.id, new Ghost(this.physics, carPhysicsConfig(physics, this.models.get(s.id)), s.id, s.team)]));
     this.ballHits = new BallHitSystem(physics, this.physics);
+    this.demolitions = new DemolitionSystem(physics, this.physics);
     this.physics.step(); // builds the scene queries the wheels need
 
     this.onEvent = null;     // (type, payload) for your own jumps, flips, touches
@@ -250,16 +265,25 @@ export class GuestWorld {
     ball.capturePrevious();
     me.capturePrevious();
     for (const g of this.ghosts.values()) g.capturePrevious();
-    me.preStep(dt);
-    this.ballHits.capturePreStep([me], ball);
+    const mine = me.demolished ? [] : [me];
+    const others = [...this.ghosts.values()].filter((g) => !g.demolished);
+    for (const car of mine) car.preStep(dt);
+    this.ballHits.capturePreStep(mine, ball);
+    this.demolitions.capturePreStep([...mine, ...others]);
     this.physics.step();
+    // Your own rams explode at once on this tablet. Being rammed is the host's decision.
+    for (const hit of this.demolitions.detect(mine, others)) {
+      DemolitionSystem.driveThrough(hit);
+      hit.victim.goneAt = tick;
+      hit.victim.setDemolished(true);
+    }
     ball.postStep(dt);
-    me.postStep(dt);
-    const touches = this.ballHits.update([me], ball, tick * dt);
+    for (const car of mine) car.postStep(dt);
+    const touches = this.ballHits.update(mine, ball, tick * dt);
     if (!this.replaying) for (const t of touches) if (t.isNewTouch) this.onEvent?.('ballHit', { carId: me.id, relativeSpeed: t.relativeSpeed });
     for (const g of this.ghosts.values()) g.tick(dt, this.physics.gravity);
     this.tick = tick;
-    this.history[tick % HISTORY] = { tick, input, car: me.save(), ball: this._saveBall(), hits: this.ballHits.save() };
+    this.history[tick % HISTORY] = { tick, input, car: me.save(), ball: this._saveBall(), hits: this.ballHits.save(), rams: this.demolitions.save() };
   }
 
   _saveBall() {
@@ -311,8 +335,10 @@ export class GuestWorld {
     if (s.tick > this.tick + 2 || this.tick - s.tick > MAX_AHEAD + 20) { this._start(s, mine); return; }
 
     const kickoff = last && last.phase === 'goal' && s.phase === 'countdown';
+    const back = this.me.demolished && !mine.demolished; // after an explosion: a new place, not a movement
     this._reconcile(s, mine);
-    if (kickoff) this.onTeleport?.();
+    if (back) { this.meDrawn.offset.set(0, 0, 0); this.meDrawn.turn.identity(); }
+    if (kickoff || back) this.onTeleport?.();
   }
 
   /** Keeps inputs arriving at the host just before they are needed by running very slightly faster or slower. */
@@ -344,7 +370,7 @@ export class GuestWorld {
     this.rate = 1;
     this._applyHost(s, mine, null);
     this.tick = s.tick;
-    this.history[s.tick % HISTORY] = { tick: s.tick, input: quantizeControls(NEUTRAL_CONTROLS), car: this.me.save(), ball: this._saveBall(), hits: this.ballHits.save() };
+    this.history[s.tick % HISTORY] = { tick: s.tick, input: quantizeControls(NEUTRAL_CONTROLS), car: this.me.save(), ball: this._saveBall(), hits: this.ballHits.save(), rams: this.demolitions.save() };
     this._ghostsAt(s, 0);
     this.replaying = true;
     for (let i = 0; i < 10; i++) this._step(this.tick + 1, quantizeControls(NEUTRAL_CONTROLS));
@@ -361,14 +387,16 @@ export class GuestWorld {
     state.autoFlip = mine.autoFlip && base.state.autoFlip;
     this.me.load({
       position: mine.position, quaternion: mine.quaternion, velocity: mine.velocity, angularVelocity: mine.angularVelocity,
-      boost: mine.boost, state,
+      boost: mine.boost, state, demolished: mine.demolished,
     });
     this._loadBall({ ...s.ball, quaternion: then?.ball.quaternion ?? null });
-    if (then) this.ballHits.load(then.hits); else this.ballHits.reset();
+    if (then) { this.ballHits.load(then.hits); this.demolitions.load(then.rams); }
+    else { this.ballHits.reset(); this.demolitions.reset(); }
   }
 
   _agrees(s, mine, h) {
     const a = h.car, b = h.ball;
+    if (!!a.demolished !== !!mine.demolished) return false;
     if (distance(a.position, mine.position) > CAR_TOLERANCE.position) return false;
     if (distance(a.velocity, mine.velocity) > CAR_TOLERANCE.velocity) return false;
     if (distance(a.angularVelocity, mine.angularVelocity) > CAR_TOLERANCE.spin) return false;
@@ -395,7 +423,7 @@ export class GuestWorld {
         this._applyHost(s, mine, then);
         this.tick = s.tick;
         const old = this.history[s.tick % HISTORY];
-        this.history[s.tick % HISTORY] = { tick: s.tick, input: old?.input ?? quantizeControls(NEUTRAL_CONTROLS), car: this.me.save(), ball: this._saveBall(), hits: this.ballHits.save() };
+        this.history[s.tick % HISTORY] = { tick: s.tick, input: old?.input ?? quantizeControls(NEUTRAL_CONTROLS), car: this.me.save(), ball: this._saveBall(), hits: this.ballHits.save(), rams: this.demolitions.save() };
         this._ghostsAt(s, 0);
         this.me.snapInterpolation();
         this.ball.snapInterpolation();
@@ -416,7 +444,19 @@ export class GuestWorld {
   }
 
   _ghostsAt(s, seconds) {
-    for (const info of s.cars) if (info.id !== this.myId) this.ghosts.get(info.id)?.setFrom(info, seconds, this.physics.gravity);
+    for (const info of s.cars) {
+      const g = this.ghosts.get(info.id);
+      if (!g) continue;
+      if (g.goneAt !== null && g.goneAt > s.tick) g.goneAt = null; // the replay decides again
+      this._hostSays(g, info, s.tick);
+      g.setFrom(info, seconds, this.physics.gravity);
+    }
+  }
+
+  /** Is that car on the field? Your own ram stays an explosion until a snapshot from after it arrives. */
+  _hostSays(g, info, tick) {
+    if (g.goneAt !== null && tick >= g.goneAt + 2) g.goneAt = null;
+    g.setDemolished(info.demolished || g.goneAt !== null);
   }
 
   /** Other cars: always follow the newest snapshot, carried forward to the present. */
@@ -425,6 +465,9 @@ export class GuestWorld {
     for (const info of s.cars) {
       const g = this.ghosts.get(info.id);
       if (!g) continue;
+      const wasGone = g.demolished;
+      this._hostSays(g, info, s.tick);
+      if (g.demolished && !info.demolished) continue; // exploded here, not yet in this snapshot
       const place = () => {
         g.setFrom(info, ahead, this.physics.gravity);
         // Previous tick of the new course, so drawing between ticks stays even.
@@ -432,8 +475,8 @@ export class GuestWorld {
         g.prevQuaternion.copy(g.quaternion);
         spinBy(g.prevQuaternion, _v.copy(g.angularVelocity).negate(), this.dt);
       };
-      if (smooth) g.drawn.absorb(g, this.alpha, place);
-      else place();
+      if (smooth && !wasGone) g.drawn.absorb(g, this.alpha, place);
+      else { place(); g.drawn.offset.set(0, 0, 0); g.drawn.turn.identity(); }
     }
   }
 

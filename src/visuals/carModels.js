@@ -1,13 +1,15 @@
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { CARS } from './cars.js';
+import { carPaint } from './carPaint.js';
 
 /**
- * Car models: public/cars/cars.glb (low-poly pack) and banana.glb (banana car), a node per car (CARS[].node).
- * Each car node has "<node>_body" and four "<node>_wheel_FL/FR/RL/RR" nodes placed at
+ * Car models: public/cars/cars.glb (five designs) and banana.glb (banana car), a node per design (CARS[].node).
+ * Cars with a `paint` get the design's meshes with their own paint material (carPaint.js).
+ * Each node has "<node>_body" and four "<node>_wheel_FL/FR/RL/RR" nodes placed at
  * their axles (extras.radius). Ground is y = 0, the nose points to -Z and the body is
  * centred on z = 0, the same frame as the physics shape in carCatalog.js.
- * Meshes and the palette material are shared by every CarView: never dispose them.
+ * Meshes, textures and paint materials are shared by every CarView: never dispose them.
  */
 const models = new Map();
 export const WHEEL_KEYS = Object.freeze(['FL', 'FR', 'RL', 'RR']); // CarController wheel order
@@ -21,20 +23,24 @@ export function assetBase() {
 export function registerCarModels(gltf) {
   let found = 0;
   for (const car of CARS) {
-    const node = gltf.scene.getObjectByName(car.node);
-    const body = node?.getObjectByName(`${car.node}_body`);
-    if (!body) continue;
+    const source = gltf.scene.getObjectByName(car.node);
+    if (!source?.getObjectByName(`${car.node}_body`)) continue;
+    const node = car.paint ? source.clone() : source; // clones share geometry
+    const body = node.getObjectByName(`${car.node}_body`);
     const wheels = WHEEL_KEYS.map((key) => {
       const w = node.getObjectByName(`${car.node}_wheel_${key}`);
       return w ? { key, part: w, center: w.position.clone(), radius: w.userData.radius ?? car.shape.wheelRadius } : null;
     });
     if (wheels.some((w) => !w)) continue;
+    let paint = null;
     node.traverse((o) => {
       if (!o.isMesh) return;
-      o.castShadow = true;
+      if (car.paint) o.material = paint ??= carPaint(o.material, car.paint);
+      // The body's shadow covers the wheels: leaving them out saves four draw calls per car on tablets.
+      o.castShadow = !car.paint || o === body || body.getObjectById(o.id) !== undefined;
       o.geometry.userData.shared = true;
       o.material.userData.shared = true;
-      if (o.material.map) o.material.map.userData.shared = true;
+      for (const map of [o.material.map, o.material.roughnessMap]) if (map) { map.userData.shared = true; map.anisotropy = 4; }
     });
     models.set(car.id, { id: car.id, body, wheels });
     found++;
